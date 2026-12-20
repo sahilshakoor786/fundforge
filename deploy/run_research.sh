@@ -7,7 +7,7 @@ sudo -u fundforge $PY source-check > /dev/null 2>&1
 if ! grep -q "event-study v3" reports/event_study.txt 2>/dev/null; then
   sudo -u fundforge $PY event-study > reports/event_study_log.txt 2>&1
 fi
-if ! grep -q "news-model v1" reports/news_model.txt 2>/dev/null; then
-  sudo -u fundforge $PY news-model > reports/news_model_log.txt 2>&1
+if ! grep -q "news-model v2" reports/news_model.txt 2>/dev/null; then
+  sudo -u fundforge $PY news-model --months 60 > reports/news_model_log.txt 2>&1
 fi
 chown fundforge:fundforge reports/*.txt 2>/dev/null

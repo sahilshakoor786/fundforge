@@ -2,7 +2,7 @@
 
 `news-model` command (runs on the server):
   1. collect headlines for every company the bot follows (US, India, Hong Kong):
-     GDELT (worldwide news, ~3 months back), Google News RSS (month by month),
+     GDELT (worldwide news, ~3 months back), Google News RSS (month by month, up to 5 years),
      plus every headline the bot has already stored in its own news table
   2. label each (company, day) with what the stock actually did after the first
      moment we could have traded: return minus the index, 1 and 3 days later
@@ -75,18 +75,37 @@ def gdelt(query: str, start: datetime, end: datetime) -> list[dict]:
         return []
 
 
+class Blocked(Exception):
+    """The news site keeps refusing us: stop asking (never work around a block)."""
+
+
 def google_news(query: str, market: str, after: date, before: date) -> list[dict]:
+    """Google News search for one month. Its dates are DAY-ONLY (midnight US Pacific);
+    build_dataset() moves them to the end of that day so no trade uses news before it existed."""
     import feedparser
 
     hl, gl, ceid = GN_REGION[market]
     q = f'"{query}" after:{after.isoformat()} before:{before.isoformat()}'
     url = f"https://news.google.com/rss/search?q={quote_plus(q)}&hl={hl}&gl={gl}&ceid={ceid}"
-    try:
-        feed = feedparser.parse(url, request_headers=UA)
-    except Exception:
+    text = None
+    for wait in (60, 180, 600):
+        try:
+            r = requests.get(url, headers=UA, timeout=30)
+        except Exception:
+            time.sleep(10)
+            continue
+        if r.status_code == 200 and "<rss" in r.text[:500]:
+            text = r.text
+            break
+        if r.status_code in (429, 503) or r.status_code == 200:
+            log.info("google news is slowing us down (HTTP %s): waiting %ss", r.status_code, wait)
+            time.sleep(wait)
+            continue
         return []
+    if text is None:
+        raise Blocked("google news keeps refusing")
     out = []
-    for e in feed.entries[:100]:
+    for e in feedparser.parse(text).entries[:100]:
         pub = e.get("published_parsed")
         if not pub:
             continue
@@ -96,52 +115,87 @@ def google_news(query: str, market: str, after: date, before: date) -> list[dict
     return out
 
 
-def collect(cfg, months: int = 3, path: Path | None = None, pause: float = 5.0) -> pd.DataFrame:
+def collect(cfg, months: int = 3, path: Path | None = None, pause: float = 4.0) -> pd.DataFrame:
+    """Headlines for every followed company, `months` back (GDELT only reaches ~3 months).
+    Saves progress after each company, so a restart carries on where it stopped."""
     path = path or Path(cfg.resolve(cfg.get("data.cache_dir", "data/cache"))).parent / "news_history.csv"
-    old = pd.read_csv(path, parse_dates=["ts"]) if path.exists() else pd.DataFrame()
-    rows: list[dict] = []
+    part = path.with_name("news_collect_partial.csv")
+    done_f = path.with_name("news_collect_done.txt")
+    done = set(done_f.read_text().split()) if done_f.exists() else set()
     end = datetime.now(timezone.utc)
+    blocked = False
     for m in ("US", "NSE", "HK"):
-        if not cfg.get(f"markets.{m}.enabled"):
+        if not cfg.get(f"markets.{m}.enabled") or blocked:
             continue
         for ticker, name in UNIVERSES[MARKET_UNIVERSE[m]].items():
+            key = f"{m}|{ticker}|{months}|{end:%Y-%m}"
+            if key in done:
+                continue
             q = _clean(name)
-            for k in range(months):
-                w_end = end - timedelta(days=30 * k)
-                w_start = w_end - timedelta(days=30)
-                for it in gdelt(q, w_start, w_end):
-                    rows.append(dict(it, ticker=ticker, market=m))
-                time.sleep(pause)
-                for it in google_news(q, m, w_start.date(), w_end.date()):
-                    rows.append(dict(it, ticker=ticker, market=m))
-                time.sleep(pause / 2)
-            log.info("news history %s %s: %d rows so far", m, ticker, len(rows))
-    # headlines the bot stored itself
-    try:
+            rows: list[dict] = []
+            try:
+                for k in range(months):
+                    w_end = end - timedelta(days=30 * k)
+                    w_start = w_end - timedelta(days=30)
+                    if k < 3:                      # GDELT's search only covers the last ~3 months
+                        for it in gdelt(q, w_start, w_end):
+                            rows.append(dict(it, ticker=ticker, market=m))
+                        time.sleep(pause)
+                    for it in google_news(q, m, w_start.date(), w_end.date()):
+                        rows.append(dict(it, ticker=ticker, market=m))
+                    time.sleep(pause / 2)
+            except Blocked as e:
+                log.warning("%s: stopping collection, training on what we have", e)
+                blocked = True
+            if rows:
+                pd.DataFrame(rows).to_csv(part, mode="a", header=not part.exists(), index=False)
+            if blocked:
+                break
+            done.add(key)
+            with open(done_f, "a") as f:
+                f.write(key + "\n")
+            log.info("news history %s %s: %d headlines (%d months)", m, ticker, len(rows), months)
+    frames = [pd.read_csv(path)] if path.exists() else []
+    if part.exists():
+        frames.append(pd.read_csv(part))
+    extra: list[dict] = []
+    try:   # headlines the bot stored itself
         from ..storage import Store
         st = Store(cfg.resolve(cfg.get("db_path")))
         own = st.query_df("SELECT ticker, market, published AS ts, title, source FROM news")
-        if len(own):
-            own["ts"] = pd.to_datetime(own["ts"], utc=True, errors="coerce")
-            rows += own.dropna(subset=["ts"]).to_dict("records")
+        extra += own.to_dict("records")
     except Exception as e:
         log.info("no stored news to add: %s", e)
-    try:   # headlines the news-event trader collected live (every Indian listed company + US/HK)
+    try:   # headlines the news-event trader saw live: use the moment it saw them
         from ..storage import Store
         ev = Store(cfg.resolve(cfg.get("events.db_path", "data/events_paper.db")))
-        live = ev.query_df("SELECT ticker, market, ts, title, source FROM news_live")
-        if len(live):
-            live["ts"] = pd.to_datetime(live["ts"], utc=True, errors="coerce")
-            rows += live.dropna(subset=["ts"]).to_dict("records")
+        live = ev.query_df("SELECT ticker, market, COALESCE(seen_at, ts) AS ts, title, 'live' AS source FROM news_live")
+        extra += live.to_dict("records")
     except Exception as e:
         log.info("no live headlines to add: %s", e)
-    df = pd.concat([old, pd.DataFrame(rows)], ignore_index=True)
-    df["ts"] = pd.to_datetime(df["ts"], utc=True, errors="coerce")
+    if extra:
+        frames.append(pd.DataFrame(extra))
+    if not frames:
+        return pd.DataFrame(columns=["ticker", "market", "ts", "title", "source"])
+    df = pd.concat(frames, ignore_index=True)
+    df["ts"] = pd.to_datetime(df["ts"], utc=True, errors="coerce", format="mixed")
     df = df.dropna(subset=["ts", "title"])
-    df["key"] = df["ticker"] + "|" + df["title"].str.lower().str.replace(r"[^a-z0-9 ]", "", regex=True).str.slice(0, 90)
+    df["key"] = df["ticker"] + "|" + df["title"].astype(str).str.lower().str.replace(r"[^a-z0-9 ]", "", regex=True).str.slice(0, 90)
     df = df.sort_values("ts").drop_duplicates("key", keep="first").drop(columns="key")
     df.to_csv(path, index=False)
+    if part.exists() and not blocked:
+        part.unlink()
     return df
+
+
+def safe_time(news: pd.DataFrame) -> pd.Series:
+    """When we could first have known each headline. Google News gives only the day
+    (stamped midnight US Pacific), so assume it came at the END of that day."""
+    ts = news["ts"]
+    if "source" not in news:
+        return ts
+    day_only = news["source"].astype(str).str.contains("google") & (ts.dt.minute == 0) & (ts.dt.second == 0)
+    return ts.where(~day_only, ts + pd.Timedelta(days=1))
 
 
 # ------------------------------------------------------------------ dataset
@@ -155,7 +209,7 @@ def build_dataset(news: pd.DataFrame, prices: dict[str, pd.DataFrame]) -> pd.Dat
             continue
         b = bx.reindex(px.index).ffill()
         idx = px.index
-        local = g["ts"].dt.tz_convert(MARKET_TZ[m]).dt.tz_localize(None)
+        local = safe_time(g).dt.tz_convert(MARKET_TZ[m]).dt.tz_localize(None)
         g = g.assign(entry=[entry_index(idx, ts, m, False) for ts in local])
         g = g.dropna(subset=["entry"])
         o, c, v = px["open"].values, px["close"].values, px["volume"].values
@@ -254,7 +308,7 @@ def train_eval(ds: pd.DataFrame, test_frac: float = 0.3) -> tuple[dict, object]:
 
 
 def report_text(meta: dict, out: dict, ds: pd.DataFrame) -> str:
-    L = ["=== news-model v1 ===", f"run: {meta['run']}", f"headlines collected: {meta['headlines']}",
+    L = ["=== news-model v2 ===", "timing: Google News gives only the day, so each headline counts from the END of its day", f"run: {meta['run']}", f"headlines collected: {meta['headlines']}",
          f"company-days with news and prices: {out.get('rows')}",
          f"learned on: {out.get('train_period')} ({out.get('train_rows')} rows)",
          f"tested on (never seen while learning): {out.get('test_period')} ({out.get('test_rows')} rows)", "",

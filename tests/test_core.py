@@ -370,3 +370,25 @@ def test_spike_block_and_sector_cap():
     w = select_and_weight(combined, pd.Series(0.02, index=combined.index), held=set(), banned=set(), top_k=3,
                           sectors=SECTORS, max_per_sector=2)
     assert set(w) == {"HDFCBANK.NS", "ICICIBANK.NS", "TCS.NS"}      # third bank skipped
+
+
+def test_day_only_google_news_never_trades_before_the_news_existed():
+    """Google News gives only the day (midnight US Pacific). The model must count each
+    headline from the END of that day, so a trade can never sit before the news."""
+    from fundforge.events.news_model import build_dataset, safe_time
+    idx = pd.bdate_range("2025-01-01", periods=80)
+    flat = pd.DataFrame({"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1e6}, index=idx)
+    prices = {"SPY": flat, "^NSEI": flat, "AAA": flat.copy(), "BBB.NS": flat.copy()}
+    d = idx[40]                                     # a Tuesday-ish trading day
+    stamp = pd.Timestamp(d.date()).tz_localize("America/Los_Angeles").tz_convert("UTC")  # 08:00 GMT
+    news = pd.DataFrame([
+        {"ticker": "AAA", "market": "US", "ts": stamp, "title": "AAA wins contract", "source": "google_news"},
+        {"ticker": "BBB.NS", "market": "NSE", "ts": stamp, "title": "BBB wins order", "source": "google_news"},
+        {"ticker": "AAA", "market": "US", "ts": stamp + pd.Timedelta(minutes=17), "title": "AAA live", "source": "live"}])
+    st = safe_time(news)
+    assert st[0] == stamp + pd.Timedelta(days=1) and st[2] == news.ts[2]   # live times are kept as they are
+    ds = build_dataset(news, prices).set_index(["ticker", "text"])
+    # US: news from any time on day d (US Pacific) -> first trade at the open of the next day, never day d
+    assert ds.loc[("AAA", "AAA wins contract"), "date"] == idx[41]
+    # India: day d ends 12:30/13:30 IST on d+1, after the open -> first trade on d+2
+    assert ds.loc[("BBB.NS", "BBB wins order"), "date"] == idx[42]

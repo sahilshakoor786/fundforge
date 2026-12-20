@@ -2,11 +2,18 @@
 # Runs as root on the server after each code update (called by fundforge-update).
 git config --system --add safe.directory /opt/fundforge/app 2>/dev/null
 cd /opt/fundforge/app || exit 0
+# 2 GB swap so a big training job can never push the trading engine out of memory (1 GB server).
+if ! swapon --show 2>/dev/null | grep -q /swapfile; then
+  [ -f /swapfile ] || { fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null; }
+  swapon /swapfile 2>/dev/null
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  sysctl -qw vm.swappiness=10
+fi
 # Check for code updates every 5 minutes (was 15).
 cat > /etc/cron.d/fundforge <<'CRON'
 */10 * * * * root /usr/local/bin/fundforge-snapshot
 */5 * * * * root /usr/local/bin/fundforge-update
-30 10 * * 0 root cd /opt/fundforge/app && sudo -u fundforge .venv/bin/python -m fundforge -c config/paper_3day.yaml news-model --months 1 > reports/news_model_log.txt 2>&1
+30 10 * * 0 root pgrep -f "[m] fundforge -c config/paper_3day.yaml news-model" >/dev/null || { cd /opt/fundforge/app && sudo -u fundforge .venv/bin/python -m fundforge -c config/paper_3day.yaml news-model --months 1 > reports/news_model_weekly_log.txt 2>&1; }
 CRON
 PY=.venv/bin/python
 CFG=config/paper_3day.yaml
