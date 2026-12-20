@@ -16,6 +16,24 @@ if ! grep -q "mean daily IC" reports/backtest_output.txt 2>/dev/null || ! grep -
     sudo -u fundforge nohup $PY -m fundforge -c $CFG backtest > reports/backtest_output.txt 2>&1 &
   fi
 fi
+# Status page also on port 80 (read-only, same token path) so it can be read without Sahil's PC.
+cat > /etc/systemd/system/fundforge-web80.service <<'UNIT'
+[Unit]
+Description=FundForge read-only report page on port 80
+After=network-online.target
+[Service]
+Type=simple
+User=fundforge
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+ExecStart=/usr/bin/python3 -m http.server 80 --bind 0.0.0.0 --directory /srv/www
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+ufw allow 80/tcp >/dev/null 2>&1 || true
+systemctl daemon-reload
+systemctl enable --now fundforge-web80 >/dev/null 2>&1
 # Event trader (paper): its own service, separate from the main engine.
 cat > /etc/systemd/system/fundforge-events.service <<UNIT
 [Unit]
