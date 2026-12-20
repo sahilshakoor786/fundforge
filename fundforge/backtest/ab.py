@@ -5,6 +5,8 @@ Variants (each compared with the current bot):
   sector_cap    at most 2 stocks per industry
   stops         sell a stock 7% below its cost or 9% below its high since bought
   all_three     all of the above together
+  cash_20pct    always keep 20% in cash (now 5%)
+  brake_10pct   go to cash after a 10% fall from the peak (now 15%)
 The Deflated Sharpe counts every variant as a trial, so a lucky variant is marked down.
 """
 from __future__ import annotations
@@ -24,6 +26,8 @@ VARIANTS = {
     "stops": {"risk.stop_loss_pct": 0.07, "risk.trailing_stop_pct": 0.09},
     "all_three": {"strategy.spike_block": True, "strategy.max_per_sector": 2,
                   "risk.stop_loss_pct": 0.07, "risk.trailing_stop_pct": 0.09},
+    "cash_20pct": {"risk.max_gross_exposure": 0.80},
+    "brake_10pct": {"risk.max_drawdown_kill_pct": 0.10},
 }
 
 
