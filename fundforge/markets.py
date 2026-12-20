@@ -1,0 +1,79 @@
+"""Exchange sessions and calendars for each market sleeve."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from functools import lru_cache
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+
+def _parse_hhmm(s: str) -> time:
+    h, m = s.split(":")
+    return time(int(h), int(m))
+
+
+@lru_cache(maxsize=8)
+def _exchange_calendar(code: str):
+    """Use the optional `exchange_calendars` package for holidays if installed."""
+    try:
+        import exchange_calendars as xcals  # type: ignore
+
+        return xcals.get_calendar(code)
+    except Exception:
+        return None
+
+
+@dataclass
+class Market:
+    name: str
+    tz: ZoneInfo
+    open: time
+    close: time
+    rebalance_time: time
+    currency: str
+    calendar_code: str | None = None
+
+    @classmethod
+    def from_config(cls, name: str, mc: dict) -> "Market":
+        return cls(
+            name=name,
+            tz=ZoneInfo(mc.get("timezone", "UTC")),
+            open=_parse_hhmm(mc.get("open", "09:30")),
+            close=_parse_hhmm(mc.get("close", "16:00")),
+            rebalance_time=_parse_hhmm(mc.get("rebalance_time", mc.get("open", "09:30"))),
+            currency=mc.get("currency", "USD"),
+            calendar_code=mc.get("calendar"),
+        )
+
+    def now(self) -> datetime:
+        return datetime.now(self.tz)
+
+    def is_trading_day(self, d: date) -> bool:
+        if d.weekday() >= 5:
+            return False
+        cal = _exchange_calendar(self.calendar_code) if self.calendar_code else None
+        if cal is not None:
+            try:
+                return bool(cal.is_session(pd.Timestamp(d)))
+            except Exception:
+                return True
+        return True
+
+    def is_open(self, now: datetime | None = None) -> bool:
+        now = (now or self.now()).astimezone(self.tz)
+        return self.is_trading_day(now.date()) and self.open <= now.time() < self.close
+
+    def local_dt(self, d: date, t: time) -> datetime:
+        return datetime.combine(d, t, tzinfo=self.tz)
+
+    def last_completed_session(self, now: datetime | None = None) -> date:
+        """Most recent trading date whose close has passed."""
+        now = (now or self.now()).astimezone(self.tz)
+        d = now.date()
+        if not (self.is_trading_day(d) and now.time() >= self.close):
+            d -= timedelta(days=1)
+        while not self.is_trading_day(d):
+            d -= timedelta(days=1)
+        return d

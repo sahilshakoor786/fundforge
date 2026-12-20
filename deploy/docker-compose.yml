@@ -1,0 +1,18 @@
+# Run from the project root:   docker compose -f deploy/docker-compose.yml up -d --build
+# Logs:                         docker compose -f deploy/docker-compose.yml logs -f
+# Stop:                         docker compose -f deploy/docker-compose.yml down
+services:
+  fundforge:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped          # comes back after crashes and server reboots
+    env_file: ../.env
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../reports:/app/reports
+      - ../config:/app/config
+    # For India live trading, run OpenAlgo next to this container (see
+    # github.com/marketcalls/openalgo for its own Docker setup) and set
+    # OPENALGO_HOST in .env to reach it.

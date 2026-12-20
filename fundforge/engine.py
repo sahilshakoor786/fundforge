@@ -1,0 +1,433 @@
+"""The 24/7 autonomous engine.
+
+One process, one loop. Every `poll` seconds it asks "what is due now?":
+
+  news       every news.interval_minutes, around the clock (news never sleeps)
+  daily      once per market session, 20 min after that market's close:
+             refresh prices, mark portfolio to market, update risk guards, scan for
+             manipulation, write the dashboard
+  rebalance  at the market's rebalance_time, every N trading days:
+             score -> target portfolio -> LLM veto (optional) -> risk checks -> orders
+  retrain    weekly (Saturday): retrain each market's model
+
+Every job is isolated: an exception is logged, alerted, and the loop carries on.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import os
+import signal
+import time
+import traceback
+from datetime import date, datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+
+from .config import Config
+from .data.news import NewsFetcher, score_items
+from .execution.base import Broker, Throttle
+from .execution.paper import PaperBroker
+from .markets import Market
+from .models.ranker import CrossSectionalRanker
+from .notify import Emailer, Notifier
+from .pipeline import MarketState, Pipeline, compute_targets, market_param
+from .report import live_report
+from .risk.manager import RiskManager
+from .storage import Store, utcnow
+from .strategy.llm_review import LLMReviewer
+from .strategy.portfolio import targets_to_orders
+from .surveillance.manipulation import explain
+
+log = logging.getLogger(__name__)
+LIVE_ENV = "FUNDFORGE_LIVE"
+LIVE_PHRASE = "I_ACCEPT_THE_RISK"
+
+
+class Engine:
+    def __init__(self, cfg: Config, store: Store | None = None, provider=None, news_override=None):
+        self.cfg = cfg
+        self.mode = cfg.get("mode", "paper")
+        self.store = store or Store(cfg.resolve(cfg.get("db_path", "data/fundforge.db")))
+        self.notifier = Notifier(enabled=bool(cfg.get("alerts.telegram", True)))
+        self.emailer = Emailer()
+        self.risk = RiskManager(cfg.get("risk", {}), self.store, self.notifier)
+        self.pipe = Pipeline(cfg, self.store, provider, news_override)
+        self.markets = {m: Market.from_config(m, cfg.market(m)) for m in cfg.enabled_markets()}
+        self.news = NewsFetcher(cfg.get("news.sources"))
+        self.llm = LLMReviewer(cfg.get("llm_review.model", "claude-haiku-5-5"),
+                               int(cfg.get("llm_review.max_calls_per_day", 60)), self.store)
+        self._brokers: dict[str, Broker] = {}
+        self._states: dict[str, MarketState] = {}
+        self._stop = False
+        self.sim_date: date | None = None       # set only by the replay simulator
+        self._news_thread = None
+        self.throttle = Throttle(float(cfg.get("risk.max_orders_per_second", 8)))
+
+    # ------------------------------------------------------------------ brokers
+    def live_allowed(self) -> tuple[bool, str]:
+        if os.environ.get(LIVE_ENV) != LIVE_PHRASE:
+            return False, f"environment variable {LIVE_ENV} is not set to {LIVE_PHRASE}"
+        ok, report = self.live_gate()
+        if not ok:
+            return False, "live gate not passed:\n" + report
+        return True, ""
+
+    def broker(self, m: str) -> Broker:
+        if m in self._brokers:
+            return self._brokers[m]
+        mc = self.cfg.market(m)
+        kind = mc.get("broker", "paper")
+        live = self.mode == "live"
+        if live:
+            ok, why = self.live_allowed()
+            if not ok:
+                raise RuntimeError(f"Refusing LIVE trading: {why}")
+        if kind == "alpaca":
+            from .execution.alpaca import AlpacaBroker
+            b: Broker = AlpacaBroker(m, live=live, throttle=self.throttle)
+        elif kind == "openalgo" and live:
+            from .execution.openalgo import OpenAlgoBroker
+            b = OpenAlgoBroker(m, live=True, throttle=self.throttle)
+        else:
+            if kind == "openalgo":
+                log.info("%s: paper mode -> simulated fills (OpenAlgo is used only in live mode)", m)
+            b = PaperBroker(m, self.store, float(mc.get("starting_capital", 100000)),
+                            float(mc.get("cost_bps_per_side", 10)), throttle=self.throttle,
+                            flat_fee_per_sell=float(mc.get("flat_fee_per_sell", 0) or 0))
+        self._brokers[m] = b
+        return b
+
+    def today(self, m: str) -> date:
+        if self.sim_date:
+            return self.sim_date
+        return self.markets[m].now().date() if m in self.markets else date.today()
+
+    # ------------------------------------------------------------------ model
+    def model_path(self, m: str):
+        return self.cfg.resolve(f"data/models/{m}.pkl")
+
+    def get_model(self, m: str, state: MarketState, force: bool = False) -> CrossSectionalRanker:
+        s = self.cfg.get("strategy", {})
+        horizon = int(s.get("horizon_days", 20))
+        every = int(s.get("model", {}).get("retrain_every_days", 20))
+        path = self.model_path(m)
+        last = state.dates[-1]
+        if path.exists() and not force:
+            mdl = CrossSectionalRanker.load(path)
+            if mdl.trained_until is not None:
+                age = len(state.dates[(state.dates > mdl.trained_until) & (state.dates <= last)]) - horizon
+                if age < every and mdl.features == list(state.X.columns):
+                    return mdl
+        mdl = CrossSectionalRanker(s.get("model", {}), horizon)
+        if not mdl.fit_asof(state.X, state.y_rank, last):
+            raise RuntimeError(f"{m}: not enough history to train the model")
+        mdl.save(path)
+        self.store.execute("INSERT INTO model_runs VALUES(?,?,?,?,?,?)",
+                           (utcnow(), m, int(len(state.X)), None, None, f"trained until {mdl.trained_until.date()}"))
+        log.info("%s: model retrained (data until %s)", m, mdl.trained_until.date())
+        return mdl
+
+    def scores_now(self, m: str, state: MarketState, mdl: CrossSectionalRanker) -> tuple[pd.Timestamp, pd.Series]:
+        smooth = int(self.cfg.get("strategy.score_smoothing_days", 5))
+        d_lvl = state.X.index.get_level_values(0)
+        recent = state.dates[-smooth:]
+        preds = mdl.predict(state.X[d_lvl.isin(recent)])
+        wide = preds.unstack()
+        return state.dates[-1], wide.mean().dropna()
+
+    # ------------------------------------------------------------------ jobs
+    def job_news(self) -> int:
+        if not self.cfg.get("news.enabled", True):
+            return 0
+        total = 0
+        days = int(self.cfg.get("news.lookback_days", 7))
+        for m in self.markets:
+            from .data.universe import get_universe
+            names = get_universe(self.cfg.market(m)["universe"])
+            for t, name in names.items():
+                if self._stop:
+                    return total
+                items = score_items(self.news.fetch(t, name, m, min(days, 3)),
+                                    self.cfg.get("news.sentiment_model", "auto"))
+                total += self.store.save_news(items)
+        self.store.kv_set("last_news", utcnow())
+        log.info("news scan stored %d new headlines", total)
+        return total
+
+    def _state(self, m: str, refresh: bool = True) -> MarketState:
+        if refresh or m not in self._states:
+            self._states[m] = self.pipe.build(m)
+        return self._states[m]
+
+    def job_daily(self, m: str) -> dict:
+        state = self._state(m)
+        d = state.dates[-1]
+        b = self.broker(m)
+        last_close = state.panel["close"].iloc[-1].dropna().to_dict()
+        equity = b.equity(last_close)
+        cash = b.cash()
+        bmk = float(state.bench.iloc[-1]) if len(state.bench) else None
+        self.store.record_equity(m, equity, cash, bmk, self.mode, ts=str(d.date()))
+        events = self.risk.update_equity(m, equity, str(d.date()))
+        # surveillance flags for today
+        sv = self.cfg.get("surveillance", {})
+        thr = float(sv.get("exclude_threshold", 0.55))
+        today = state.manip.loc[d].dropna()
+        flagged = {t: (float(s), explain(state.manip_comps, d, t)) for t, s in today.items() if s >= thr}
+        if flagged:
+            self.store.save_flags(m, str(d.date()), flagged)
+            held = set(b.positions())
+            for t, (s, why) in flagged.items():
+                self.notifier.send(f"🚩 {m} {t}: manipulation score {s:.2f} ({why})"
+                                   + (" — YOU HOLD THIS; it will be sold at the next rebalance" if t in held else ""),
+                                   dedupe_minutes=60 * 24)
+        if self.risk.kill_switch_on(m) and self.cfg.get("risk.kill_action") == "flatten":
+            self.job_rebalance(m, flatten=True, state=state)
+        self.write_report()
+        summary = self.summary(m, state)
+        self.store.kv_set(f"summary:{m}:{d.date()}", summary)
+        if not self.sim_date:
+            from .daily_report import render_html, render_text, to_json
+            text = render_text([summary], f"FundForge {m} close — {d.date()} ({self.mode})")
+            out = self.cfg.resolve("reports/daily")
+            out.mkdir(parents=True, exist_ok=True)
+            stem = out / f"{d.date()}_{m}"
+            stem.with_suffix(".json").write_text(to_json([summary]), encoding="utf-8")
+            stem.with_suffix(".txt").write_text(text, encoding="utf-8")
+            stem.with_suffix(".html").write_text(
+                render_html([summary], f"FundForge {m} — {d.date()} ({self.mode})"), encoding="utf-8")
+        if self.cfg.get("alerts.daily_summary", True) and not self.sim_date:
+            self.notifier.send(text)
+            self.emailer.send(f"FundForge {m} {d.date()}: {summary.get('day_pct', 0):+.2%}",
+                              render_html([summary], f"FundForge {m} — {d.date()} ({self.mode})"), text)
+        return {"equity": equity, "events": events, "flags": len(flagged), "summary": summary}
+
+    def summary(self, m: str, state: MarketState | None = None) -> dict:
+        from .daily_report import market_summary
+        return market_summary(self.store, self.cfg, m, state or self._states.get(m))
+
+    def job_rebalance(self, m: str, flatten: bool = False, state: MarketState | None = None,
+                      force: bool = False) -> dict:
+        mc = self.cfg.market(m)
+        state = state or self._state(m)
+        b = self.broker(m)
+        day = self.today(m).isoformat()
+        held_q = b.positions()
+        d = state.dates[-1]
+        data_age = (pd.Timestamp(day) - d).days
+        if flatten:
+            targets, table = {}, pd.DataFrame()
+        else:
+            mdl = self.get_model(m, state)
+            d, scores = self.scores_now(m, state, mdl)
+            est_equity = b.equity(state.panel["close"].iloc[-1].dropna().to_dict())
+            targets, table, banned = compute_targets(state, d, scores, set(held_q), self.cfg, equity=est_equity)
+        tickers = sorted(set(targets) | set(held_q))
+        prices = b.quotes(tickers) if tickers else {}
+        if len(prices) < len(tickers):
+            try:
+                live_px = self.pipe.provider.latest_prices([t for t in tickers if t not in prices])
+                prices.update({k: v for k, v in live_px.items() if v and v > 0})
+            except Exception as e:
+                log.warning("latest price fetch failed: %s", e)
+        last_close = state.panel["close"].iloc[-1].dropna().to_dict()
+        for t in tickers:
+            prices.setdefault(t, last_close.get(t))
+        prices = {t: p for t, p in prices.items() if p and np.isfinite(p)}
+        equity, cash = b.equity(prices), b.cash()
+        if not flatten:
+            self.risk.intraday_check(m, equity, day)
+        orders = targets_to_orders(targets, equity, prices, held_q, int(mc.get("lot_size", 1)),
+                                   float(self.cfg.get("strategy.rebalance_band", 0.03)),
+                                   bool(mc.get("allow_fractional", False)),
+                                   float(market_param(self.cfg, m, "max_position_pct", "risk", 0.15)))
+        # optional LLM veto on NEW buys only
+        vetoed = []
+        if self.cfg.get("llm_review.enabled", False) and self.llm.available and not flatten:
+            since = (pd.Timestamp(day) - pd.Timedelta(days=7)).tz_localize("UTC").isoformat()
+            news = self.store.news_df(m, since)
+            keep = []
+            for o in orders:
+                if o.side == "BUY" and held_q.get(o.ticker, 0) == 0:
+                    heads = news[news["ticker"] == o.ticker].sort_values("published", ascending=False)["title"].tolist()
+                    res = self.llm.review(o.ticker, state.names.get(o.ticker, o.ticker), m, heads, day)
+                    if res["veto"]:
+                        vetoed.append((o, res["reason"]))
+                        continue
+                keep.append(o)
+            orders = keep
+        decision = self.risk.check_orders(m, orders, equity, cash, held_q, last_close, data_age, day,
+                                          float(mc.get("cost_bps_per_side", 10)),
+                                          bool(mc.get("allow_fractional", False)),
+                                          max_position_pct=float(market_param(self.cfg, m, "max_position_pct", "risk", 0.15)))
+        ts = f"{day}T12:00:00+00:00" if self.sim_date else None
+        placed = []
+        for o in decision.approved:
+            cid = f"FF-{m}-{day}-{o.ticker}-{o.side}"
+            if self.store.order_exists(cid) and not force:
+                continue  # idempotent: never send the same order twice in a day
+            res = b.place(o.ticker, o.side, o.qty, prices.get(o.ticker, o.ref_price), cid)
+            px = res.avg_price or prices.get(o.ticker, o.ref_price)
+            self.store.record_order(m, o.ticker, o.side, o.qty, px, res.status,
+                                    (o.reason + (" | " + res.message if res.message else "")).strip(" |"),
+                                    self.mode, res.broker_id, cid, ts=ts)
+            placed.append((o, res))
+        for o, why in decision.rejected:
+            self.store.record_order(m, o.ticker, o.side, o.qty, o.ref_price, "rejected", why, self.mode,
+                                    client_id=f"FF-{m}-{day}-{o.ticker}-{o.side}-rej-{time.time_ns()}", ts=ts)
+        for o, why in vetoed:
+            self.store.record_order(m, o.ticker, o.side, o.qty, o.ref_price, "vetoed", "LLM: " + why, self.mode,
+                                    client_id=f"FF-{m}-{day}-{o.ticker}-{o.side}-veto-{time.time_ns()}", ts=ts)
+        if not table.empty:
+            self.store.save_signals(m, str(d.date()), table)
+        self.store.kv_set(f"last_rebalance:{m}", day)
+        summary = (f"{'🔻 FLATTEN' if flatten else '🔁 Rebalance'} {m} ({self.mode}) — equity {equity:,.0f}\n"
+                   + "\n".join(f"{o.side} {o.qty:g} {o.ticker} @ ~{prices.get(o.ticker, 0):,.2f} [{r.status}]"
+                               for o, r in placed)
+                   + (f"\nrejected: {len(decision.rejected)}" if decision.rejected else "")
+                   + (f"\nLLM vetoed: {', '.join(o.ticker for o, _ in vetoed)}" if vetoed else "")
+                   + ("\n" + "; ".join(decision.notes) if decision.notes else ""))
+        self.notifier.send(summary)
+        log.info(summary.replace("\n", " | "))
+        return {"placed": placed, "rejected": decision.rejected, "vetoed": vetoed, "targets": targets,
+                "equity": equity, "table": table}
+
+    def job_retrain(self) -> None:
+        for m in self.markets:
+            try:
+                self.get_model(m, self._state(m), force=True)
+            except Exception as e:
+                self._job_failed(f"retrain {m}", e)
+
+    def write_report(self) -> None:
+        try:
+            live_report(self.store, self.cfg, self.cfg.resolve(self.cfg.get("report_path", "reports/latest.html")))
+        except Exception as e:
+            log.warning("report failed: %s", e)
+
+    # ------------------------------------------------------------------ live gate
+    def live_gate(self) -> tuple[bool, str]:
+        g = self.cfg.get("live_gate", {})
+        lines, ok = [], True
+        for m in self.cfg.enabled_markets():
+            eq = self.store.query_df("SELECT * FROM equity WHERE market=? AND mode='paper' ORDER BY ts", (m,))
+            n_reb = self.store.query_df(
+                "SELECT COUNT(DISTINCT substr(ts,1,10)) AS n FROM orders WHERE market=? AND mode='paper' "
+                "AND status IN ('filled','submitted')", (m,))["n"].iloc[0]
+            if eq.empty:
+                lines.append(f"{m}: no paper history yet  ✗")
+                ok = False
+                continue
+            ts = pd.to_datetime(eq["ts"])
+            days = (ts.iloc[-1] - ts.iloc[0]).days
+            e = eq["equity"]
+            ret = e.iloc[-1] / e.iloc[0] - 1
+            b = eq["benchmark"].dropna()
+            bret = (b.iloc[-1] / b.iloc[0] - 1) if len(b) > 1 else float("nan")
+            dd = float((e / e.cummax() - 1).min())
+            checks = [
+                (days >= g.get("min_paper_trading_days", 60), f"{days} paper days (need {g.get('min_paper_trading_days', 60)})"),
+                (n_reb >= g.get("min_paper_rebalances", 10), f"{n_reb} rebalances (need {g.get('min_paper_rebalances', 10)})"),
+                ((not g.get("require_beat_benchmark", True)) or (not math.isnan(bret) and ret > bret),
+                 f"return {ret:.1%} vs benchmark {bret:.1%}"),
+                (abs(dd) <= g.get("max_paper_drawdown_pct", 0.15), f"max drawdown {dd:.1%}"),
+            ]
+            for passed, text in checks:
+                lines.append(f"{m}: {text}  {'✓' if passed else '✗'}")
+                ok &= bool(passed)
+        return ok, "\n".join(lines)
+
+    # ------------------------------------------------------------------ scheduler
+    def _trading_days_since(self, m: str, last: str | None, today: date) -> int:
+        if not last:
+            return 10 ** 6
+        mk = self.markets[m]
+        d, n = date.fromisoformat(last), 0
+        while d < today:
+            d += timedelta(days=1)
+            if mk.is_trading_day(d):
+                n += 1
+        return n
+
+    def due_jobs(self, now_utc: datetime | None = None) -> list[tuple[str, callable]]:
+        now_utc = now_utc or datetime.now(timezone.utc)
+        jobs = []
+        last_news = self.store.kv_get("last_news")
+        interval = float(self.cfg.get("news.interval_minutes", 60))
+        if self.cfg.get("news.enabled", True) and (
+                not last_news or (now_utc - datetime.fromisoformat(last_news)).total_seconds() >= interval * 60):
+            jobs.append(("news", self.job_news))
+        for m, mk in self.markets.items():
+            every = int(market_param(self.cfg, m, "rebalance_every_days", "strategy", 5))
+            local = now_utc.astimezone(mk.tz)
+            today = local.date()
+            if not mk.is_trading_day(today):
+                continue
+            close_plus = mk.local_dt(today, mk.close) + timedelta(minutes=20)
+            if local >= close_plus and self.store.kv_get(f"last_daily:{m}") != today.isoformat():
+                jobs.append((f"daily:{m}", lambda m=m, t=today: (self.job_daily(m), self.store.kv_set(f"last_daily:{m}", t.isoformat()))))
+            reb_at = mk.local_dt(today, mk.rebalance_time)
+            last_reb = self.store.kv_get(f"last_rebalance:{m}")
+            if (reb_at <= local < mk.local_dt(today, mk.close) and last_reb != today.isoformat()
+                    and self._trading_days_since(m, last_reb, today) >= every):
+                jobs.append((f"rebalance:{m}", lambda m=m: self.job_rebalance(m)))
+        week = now_utc.strftime("%G-W%V")
+        if now_utc.weekday() == 5 and self.store.kv_get("last_retrain") != week:
+            jobs.append(("retrain", lambda w=week: (self.job_retrain(), self.store.kv_set("last_retrain", w))))
+        return jobs
+
+    def _job_failed(self, name: str, e: Exception) -> None:
+        tb = traceback.format_exc(limit=6)
+        log.error("job %s failed: %s\n%s", name, e, tb)
+        self.store.alert("ERROR", f"{name}: {e}")
+        self.notifier.send(f"❗ FundForge job '{name}' failed: {e}", dedupe_minutes=120)
+
+    def run_once(self) -> list[str]:
+        import threading
+
+        ran = []
+        now = datetime.now(timezone.utc)
+        for name, fn in self.due_jobs():
+            if self._stop:
+                break
+            backoff = self.store.kv_get(f"backoff:{name}")
+            if backoff and datetime.fromisoformat(backoff) > now:
+                continue
+            if name == "news":          # slow network job -> background thread
+                if self._news_thread is None or not self._news_thread.is_alive():
+                    self._news_thread = threading.Thread(target=self._safe, args=(name, fn), daemon=True)
+                    self._news_thread.start()
+                    ran.append(name)
+                continue
+            if self._safe(name, fn):
+                ran.append(name)
+        self.store.kv_set("heartbeat", utcnow())
+        return ran
+
+    def _safe(self, name: str, fn) -> bool:
+        try:
+            log.info("running job %s", name)
+            fn()
+            return True
+        except Exception as e:
+            self._job_failed(name, e)
+            retry = datetime.now(timezone.utc) + timedelta(minutes=15)
+            self.store.kv_set(f"backoff:{name}", retry.isoformat())
+            return False
+
+    def run_forever(self, poll_seconds: int = 30) -> None:
+        def _sig(*_):
+            log.warning("shutdown requested")
+            self._stop = True
+        signal.signal(signal.SIGINT, _sig)
+        signal.signal(signal.SIGTERM, _sig)
+        self.notifier.send(f"✅ FundForge started in {self.mode.upper()} mode — markets: {', '.join(self.markets)}")
+        while not self._stop:
+            self.run_once()
+            for _ in range(poll_seconds):
+                if self._stop:
+                    break
+                time.sleep(1)
+        self.notifier.send("⏹ FundForge stopped")

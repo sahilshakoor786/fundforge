@@ -1,0 +1,209 @@
+"""The shared brain: data -> features -> ML scores -> surveillance -> targets.
+
+Both the backtester and the live/paper engine call the same `compute_targets`,
+so what you test is what runs.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+
+from .config import Config
+from .data.prices import PriceProvider, SyntheticProvider, YFinanceProvider, to_panel
+from .data.universe import get_universe
+from .features.sentiment import daily_news_features
+from .features.technical import compute_features, stack_features
+from .models.ranker import make_labels
+from .models.regime import regime_exposure
+from .storage import Store
+from .strategy.portfolio import combine_signals, select_and_weight
+from .surveillance.manipulation import banned_set, explain, manipulation_scores
+
+log = logging.getLogger(__name__)
+
+
+def make_provider(cfg: Config) -> PriceProvider:
+    kind = cfg.get("data.provider", "yfinance")
+    if kind == "synthetic":
+        return SyntheticProvider(seed=int(cfg.get("data.synthetic_seed", 7)),
+                                 years=int(cfg.get("data.history_years", 6)))
+    return YFinanceProvider(cfg.resolve(cfg.get("data.cache_dir", "data/cache")))
+
+
+@dataclass
+class MarketState:
+    market: str
+    names: dict[str, str]
+    panel: dict[str, pd.DataFrame]
+    bench: pd.Series
+    feats: dict[str, pd.DataFrame]
+    X: pd.DataFrame
+    y_rank: pd.Series
+    y_excess: pd.Series
+    news: dict[str, pd.DataFrame]
+    manip: pd.DataFrame
+    manip_comps: dict[str, pd.DataFrame]
+    exposure: pd.Series
+    regime: pd.Series
+    eligible: pd.DataFrame
+    extras: dict = field(default_factory=dict)
+
+    @property
+    def dates(self) -> pd.DatetimeIndex:
+        return self.panel["close"].index
+
+
+class Pipeline:
+    def __init__(self, cfg: Config, store: Store | None = None, provider: PriceProvider | None = None,
+                 news_override: dict[str, pd.DataFrame] | None = None):
+        self.cfg = cfg
+        self.store = store
+        self.provider = provider or make_provider(cfg)
+        self.news_override = news_override or {}
+        self.drop_partial_bar = True   # live use: ignore today's still-forming daily bar
+
+    # ------------------------------------------------------------------ data
+    def load_prices(self, market: str, end: date | None = None) -> tuple[dict, pd.DataFrame, pd.Series, dict]:
+        mc = self.cfg.market(market)
+        names = get_universe(mc["universe"])
+        years = int(self.cfg.get("data.history_years", 6))
+        end = end or date.today()
+        start = end - timedelta(days=int(365.25 * years))
+        tickers = list(names)
+        bench_t = mc.get("benchmark")
+        hist = self.provider.history(tickers + ([bench_t] if bench_t else []), start, end)
+        bench_df = hist.pop(bench_t, None) if bench_t else None
+        hist = {t: df for t, df in hist.items() if t in names and len(df) > 260}
+        panel = to_panel(hist)
+        idx = panel["close"].index
+        if bench_df is not None and len(bench_df):
+            bench = bench_df["close"].reindex(idx).ffill()
+        else:  # equal-weight universe as a stand-in benchmark
+            bench = (1 + panel["close"].pct_change(fill_method=None).mean(axis=1).fillna(0)).cumprod()
+        return {t: names[t] for t in hist}, panel, bench, hist
+
+    def news_frame(self, market: str, since: pd.Timestamp) -> pd.DataFrame:
+        if market in self.news_override:
+            return self.news_override[market]
+        if self.store is None:
+            return pd.DataFrame()
+        return self.store.news_df(market, since.tz_localize("UTC").isoformat() if since.tzinfo is None else since.isoformat())
+
+    def build(self, market: str, end: date | None = None) -> MarketState:
+        mc = self.cfg.market(market)
+        names, panel, bench, _ = self.load_prices(market, end)
+        if panel["close"].empty:
+            raise RuntimeError(f"No price data for {market}")
+        if end is None and self.drop_partial_bar:
+            panel, bench = _drop_unfinished_bar(panel, bench, mc)
+        # forward-fill short gaps (holidays/missing prints), never across >3 days
+        for k in ("open", "high", "low", "close"):
+            panel[k] = panel[k].ffill(limit=3)
+        panel["volume"] = panel["volume"].fillna(0)
+        dates, tickers = panel["close"].index, list(panel["close"].columns)
+        feats = compute_features(panel)
+        news = daily_news_features(self.news_frame(market, dates[0]), dates, tickers,
+                                   half_life_days=float(self.cfg.get("news.half_life_days", 2.0)))
+        feats["news_sentiment"] = news["sentiment"]
+        feats["news_count"] = np.log1p(news["news_count"])
+        X = stack_features(feats, rank=True)
+        horizon = int(self.cfg.get("strategy.horizon_days", 5))
+        y_rank, y_ex = make_labels(panel["close"], horizon)
+        manip, comps = manipulation_scores(panel, news, market)
+        expo, label = regime_exposure(bench, self.cfg.get("strategy.regime", {}) or {})
+        turnover = (panel["close"] * panel["volume"]).rolling(20, min_periods=15).mean()
+        eligible = (turnover >= float(mc.get("min_avg_turnover", 0))) & \
+                   (panel["close"] >= float(mc.get("min_price", 0)))
+        return MarketState(market, names, panel, bench, feats, X, y_rank, y_ex, news, manip, comps,
+                           expo.reindex(dates).fillna(1.0), label.reindex(dates).fillna("n/a"), eligible)
+
+
+def _drop_unfinished_bar(panel: dict, bench: pd.Series, mc: dict) -> tuple[dict, pd.Series]:
+    """During market hours data vendors include today's half-formed daily bar. The
+    model was trained on completed days, so drop it until the session has closed."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(mc.get("timezone", "UTC"))
+    now = datetime.now(tz)
+    hh, mm = (int(x) for x in mc.get("close", "16:00").split(":"))
+    last = panel["close"].index[-1]
+    if last.date() == now.date() and (now.hour, now.minute) < (hh, mm):
+        panel = {k: v.iloc[:-1] for k, v in panel.items()}
+        bench = bench.iloc[:-1]
+    return panel, bench
+
+
+def market_param(cfg: Config, market: str, key: str, section: str, default):
+    """Per-market override (markets.<M>.<key>) falling back to <section>.<key>."""
+    mc = cfg.get(f"markets.{market}", {}) or {}
+    if key in mc:
+        return mc[key]
+    return cfg.get(f"{section}.{key}", default)
+
+
+def effective_top_k(cfg: Config, market: str, equity: float | None, gross: float) -> int:
+    """Small accounts hold fewer, larger positions so each one is worth buying
+    (flat per-trade fees eat tiny positions)."""
+    k = int(market_param(cfg, market, "top_k", "strategy", 8))
+    min_val = float(market_param(cfg, market, "min_position_value", "strategy", 0) or 0)
+    if equity and min_val > 0:
+        k = max(1, min(k, int(equity * gross // min_val)))
+    return k
+
+
+def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, held: set[str],
+                    cfg: Config, exclusions: set[str] | None = None,
+                    equity: float | None = None) -> tuple[dict[str, float], pd.DataFrame, dict]:
+    """Same function for backtest and live. Returns (targets, signal table, banned)."""
+    s = cfg.get("strategy", {})
+    r = cfg.get("risk", {})
+    sv = cfg.get("surveillance", {})
+    m = state.market
+    exclusions = {x.upper() for x in (exclusions if exclusions is not None else r.get("exclusions", []))}
+
+    elig_row = state.eligible.loc[d] if d in state.eligible.index else pd.Series(False, index=ml_scores.index)
+    universe = [t for t in ml_scores.index if bool(elig_row.get(t, False)) or t in held]
+    ml = ml_scores.reindex(universe)
+    sent = state.news["sentiment"].loc[d].reindex(universe) if d in state.news["sentiment"].index else None
+    manip_now = state.manip.loc[d].reindex(universe) if d in state.manip.index else None
+
+    banned: dict[str, float] = {}
+    if sv.get("enabled", True):
+        banned = banned_set(state.manip[universe] if universe else state.manip, d,
+                            float(sv.get("exclude_threshold", 0.55)), int(sv.get("cooloff_days", 30)))
+    banned_all = set(banned) | {t for t in universe if t.upper() in exclusions}
+    # not eligible anymore (illiquid/cheap) -> no new buys, but keep scoring held names
+    not_elig = {t for t in universe if not bool(elig_row.get(t, False))}
+
+    combined = combine_signals(ml, sent, manip_now, s.get("signal_weights", {}))
+    vol = state.feats["vol_60"].loc[d].reindex(universe) if d in state.feats["vol_60"].index else pd.Series(dtype=float)
+    expo = float(state.exposure.get(d, 1.0))
+    gross = float(r.get("max_gross_exposure", 0.95)) * expo
+    targets = select_and_weight(
+        combined, vol, held=held - banned_all, banned=banned_all | (not_elig - held),
+        top_k=effective_top_k(cfg, m, equity, gross), hold_buffer=float(s.get("hold_buffer", 2.0)),
+        weighting=s.get("weighting", "inverse_vol"),
+        max_pos=float(market_param(cfg, m, "max_position_pct", "risk", 0.15)),
+        gross=gross,
+    )
+    table = pd.DataFrame({"ml": ml, "sentiment": sent if sent is not None else np.nan,
+                          "manipulation": manip_now if manip_now is not None else np.nan,
+                          "combined": combined})
+    table["target_weight"] = pd.Series(targets).reindex(table.index).fillna(0.0)
+    flags = {}
+    for t in table.index:
+        f = []
+        if t in banned:
+            f.append(f"BANNED manip={banned[t]:.2f} [{explain(state.manip_comps, d, t)}]")
+        if t.upper() in exclusions:
+            f.append("EXCLUDED (insider rules)")
+        if t in not_elig:
+            f.append("illiquid/low price")
+        flags[t] = "; ".join(f)
+    table["flags"] = pd.Series(flags)
+    return targets, table.sort_values("combined", ascending=False), banned

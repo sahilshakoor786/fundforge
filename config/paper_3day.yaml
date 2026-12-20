@@ -1,0 +1,146 @@
+# Paper-trading run, 21-23 Dec 2026: Rs 10,000 NSE + $200 US, simulated money, real prices.
+# Small-account overrides: fewer positions, per-sale DP fee, rebalance every 10 trading days.
+mode: paper
+db_path: data/paper_3day.db
+log_dir: logs
+report_path: reports/paper_3day.html
+data:
+  provider: yfinance
+  cache_dir: data/cache
+  history_years: 6
+  synthetic_seed: 7
+markets:
+  NSE:
+    enabled: true
+    broker: paper
+    currency: INR
+    timezone: Asia/Kolkata
+    open: 09:15
+    close: '15:30'
+    rebalance_time: 09:45
+    calendar: XBOM
+    benchmark: ^NSEI
+    universe: nse_large
+    starting_capital: 10000
+    cost_bps_per_side: 12
+    min_avg_turnover: 200000000
+    min_price: 50
+    lot_size: 1
+    top_k: 5
+    max_position_pct: 0.25
+    min_position_value: 1500
+    flat_fee_per_sell: 16
+    rebalance_every_days: 10
+  US:
+    enabled: true
+    broker: paper
+    currency: USD
+    timezone: America/New_York
+    open: 09:30
+    close: '16:00'
+    rebalance_time: '10:00'
+    calendar: XNYS
+    benchmark: SPY
+    universe: us_large
+    starting_capital: 200
+    cost_bps_per_side: 5
+    min_avg_turnover: 50000000
+    min_price: 5
+    lot_size: 1
+    allow_fractional: true
+    top_k: 6
+    max_position_pct: 0.25
+    min_position_value: 25
+    rebalance_every_days: 10
+  HK:
+    enabled: false
+    broker: paper
+    currency: HKD
+    timezone: Asia/Hong_Kong
+    open: 09:30
+    close: '16:00'
+    rebalance_time: '10:00'
+    calendar: XHKG
+    benchmark: ^HSI
+    universe: hk_china
+    starting_capital: 10000
+    cost_bps_per_side: 20
+    min_avg_turnover: 100000000
+    min_price: 1
+    lot_size: 100
+strategy:
+  horizon_days: 20
+  rebalance_every_days: 5
+  top_k: 8
+  hold_buffer: 2.5
+  score_smoothing_days: 5
+  rebalance_band: 0.03
+  weighting: inverse_vol
+  signal_weights:
+    ml: 1.0
+    sentiment: 0.25
+    manipulation_penalty: 1.0
+  model:
+    train_window_days: 750
+    retrain_every_days: 20
+    min_train_rows: 2000
+    n_estimators: 300
+    learning_rate: 0.03
+    num_leaves: 15
+    min_child_samples: 50
+    subsample: 0.8
+    colsample: 0.8
+  regime:
+    enabled: true
+    trend_ma_days: 200
+    vol_lookback_days: 20
+    confirm_days: 5
+    exposure:
+      bull_calm: 1.0
+      bull_volatile: 0.7
+      bear_calm: 0.5
+      bear_volatile: 0.25
+risk:
+  max_position_pct: 0.15
+  max_gross_exposure: 0.95
+  daily_loss_halt_pct: 0.03
+  max_drawdown_kill_pct: 0.15
+  kill_action: stop_buying
+  max_orders_per_day: 30
+  max_order_value_pct: 0.2
+  price_sanity_pct: 0.06
+  max_orders_per_second: 8
+  stale_data_days: 4
+  allow_short: false
+  exclusions:
+  - JSWSTEEL.NS
+  - JSWENERGY.NS
+  - JSWINFRA.NS
+  - JSWHL.NS
+  - JSWCEMENT.NS
+surveillance:
+  enabled: true
+  exclude_threshold: 0.55
+  cooloff_days: 30
+news:
+  enabled: true
+  interval_minutes: 60
+  lookback_days: 7
+  sources:
+  - google_news
+  - yahoo_rss
+  - gdelt
+  sentiment_model: auto
+  half_life_days: 2.0
+llm_review:
+  enabled: false
+  model: claude-haiku-5-5
+  max_calls_per_day: 60
+live_gate:
+  min_paper_trading_days: 60
+  min_paper_rebalances: 10
+  require_beat_benchmark: true
+  max_paper_drawdown_pct: 0.15
+alerts:
+  telegram: false
+  daily_summary: true

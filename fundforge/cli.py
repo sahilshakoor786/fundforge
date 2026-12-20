@@ -1,0 +1,228 @@
+"""Command line.
+
+  python -m fundforge demo                 offline demo on synthetic markets (no internet, no keys)
+  python -m fundforge backtest             walk-forward backtest on real data (needs internet)
+  python -m fundforge run                  start the 24/7 engine
+  python -m fundforge once                 run whatever jobs are due right now, then exit (for cron)
+  python -m fundforge rebalance -m NSE     force a rebalance now
+  python -m fundforge news                 fetch & score news now
+  python -m fundforge status               positions, equity, switches
+  python -m fundforge report               regenerate the HTML dashboard
+  python -m fundforge kill / resume        emergency stop / restart buying
+  python -m fundforge live-check           is the system allowed to go live yet?
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import logging.handlers
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+from .config import Config
+
+
+def setup_logging(cfg: Config, verbose: bool = False) -> None:
+    log_dir = cfg.resolve(cfg.get("log_dir", "logs"))
+    log_dir.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    fh = logging.handlers.RotatingFileHandler(log_dir / "fundforge.log", maxBytes=5_000_000, backupCount=5,
+                                              encoding="utf-8")
+    fh.setFormatter(fmt)
+    sh = logging.StreamHandler(sys.stdout)
+    sh.setFormatter(fmt)
+    root.handlers[:] = [fh, sh]
+    for noisy in ("urllib3", "yfinance", "peewee", "matplotlib"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def cmd_backtest(cfg: Config, args) -> None:
+    from .backtest.engine import run_backtest
+    from .backtest.metrics import fmt_stats
+    from .pipeline import Pipeline
+    from .report import backtest_report
+
+    pipe = Pipeline(cfg)
+    markets = [args.market] if args.market else cfg.enabled_markets()
+    results = []
+    for m in markets:
+        print(f"\n=== {m}: building data & features ...")
+        st = pipe.build(m)
+        print(f"{len(st.names)} stocks, {len(st.dates)} days. Walk-forward training (takes a few minutes) ...")
+        res = run_backtest(st, cfg, n_trials=args.trials)
+        results.append(res)
+        print(fmt_stats(res.stats))
+        print(f"  mean daily IC        {res.ic.mean():>10.3f}")
+    out = backtest_report(results, cfg.resolve("reports/backtest.html"),
+                          note=f"Deflated Sharpe assumes you tried {args.trials} configuration(s). "
+                               "Every setting you change and re-test counts as another trial.")
+    print(f"\nReport: {out}")
+
+
+def cmd_demo(cfg: Config, args) -> None:
+    """Everything offline: synthetic markets, synthetic news, backtest, then a
+    replay of the last ~3 months through the real engine in paper mode."""
+    from .backtest.engine import run_backtest
+    from .backtest.metrics import fmt_stats
+    from .data.news import synthetic_news
+    from .data.prices import ReplayProvider, SyntheticProvider
+    from .engine import Engine
+    from .pipeline import Pipeline
+    from .report import backtest_report, live_report
+    from .storage import Store
+
+    cfg.set("data.provider", "synthetic")
+    cfg.set("alerts.telegram", False)
+    cfg.set("news.enabled", False)
+    db = cfg.resolve("data/demo.db")
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(db) + suffix).unlink(missing_ok=True)
+    for p in cfg.resolve("data/models").glob("*.pkl") if cfg.resolve("data/models").exists() else []:
+        p.unlink()
+    markets = [m for m in ("NSE", "US") if cfg.get(f"markets.{m}.enabled")]
+    base = SyntheticProvider(seed=int(cfg.get("data.synthetic_seed", 7)), years=int(cfg.get("data.history_years", 6)))
+    pipe = Pipeline(cfg, provider=base)
+    news = {}
+    results = []
+    for m in markets:
+        names, panel, bench, hist = pipe.load_prices(m)
+        news[m] = synthetic_news(hist, names, m, events=base.events, informativeness=0.3)
+        pipe.news_override = news
+        print(f"\n=== {m}: synthetic market, {len(names)} stocks, planted pump-and-dumps: "
+              + ", ".join(f"{e['ticker']}@{e['start'].date()}" for e in base.events))
+        st = pipe.build(m)
+        res = run_backtest(st, cfg, n_trials=args.trials)
+        results.append(res)
+        print(fmt_stats(res.stats))
+        caught = {b[1] for b in res.banned_log if b[1] != "KILL"}
+        print(f"  surveillance banned: {sorted(caught)}")
+    bt = backtest_report(results, cfg.resolve("reports/demo_backtest.html"),
+                         note="<b>SYNTHETIC DATA.</b> These markets are simulated so the system can be "
+                              "demonstrated offline. The numbers say nothing about real-market performance.")
+    print(f"\nBacktest report: {bt}")
+
+    # ---- replay the last N trading days through the live engine (paper mode)
+    days = args.days
+    store = Store(db)
+    cfg.set("mode", "paper")
+    eng = Engine(cfg, store=store, provider=base, news_override=news)
+    all_dates = pipe.build(markets[0]).dates[-days:]
+    print(f"\nReplaying {days} trading days through the live engine in PAPER mode ...")
+    for i, d in enumerate(all_dates):
+        eng.sim_date = d.date()
+        eng.pipe.provider = ReplayProvider(base, d.date())
+        eng.pipe.news_override = {m: n[pd.to_datetime(n["published"]) <= d.tz_localize("UTC") + pd.Timedelta(hours=23)]
+                                  for m, n in news.items()}
+        for m in markets:
+            eng._states.pop(m, None)
+            if i % int(cfg.get("strategy.rebalance_every_days", 5)) == 0:
+                eng.job_rebalance(m)
+            eng.job_daily(m)
+    out = live_report(store, cfg, cfg.resolve("reports/demo_dashboard.html"))
+    for m in markets:
+        e = store.equity_curve(m)
+        print(f"  {m}: paper equity {e['equity'].iloc[0]:,.0f} -> {e['equity'].iloc[-1]:,.0f}  "
+              f"({e['equity'].iloc[-1] / e['equity'].iloc[0] - 1:+.1%})")
+    ok, gate = eng.live_gate()
+    print("\nLive gate (would live trading be allowed?):\n" + gate + f"\n=> {'PASS' if ok else 'NOT YET'}")
+    print(f"Dashboard: {out}")
+
+
+def cmd_status(cfg: Config, args) -> None:
+    from .storage import Store
+
+    store = Store(cfg.resolve(cfg.get("db_path")))
+    print(f"mode: {cfg.get('mode')}   global kill switch: {store.kv_get('kill_switch', False)}"
+          f"   heartbeat: {store.kv_get('heartbeat', 'never')}")
+    for m in cfg.enabled_markets():
+        e = store.equity_curve(m)
+        last = f"{e['equity'].iloc[-1]:,.2f}" if not e.empty else "n/a"
+        print(f"\n[{m}] equity {last}  cash {store.get_cash(m)}  kill={store.kv_get(f'kill:{m}', False)}"
+              f"  last rebalance={store.kv_get(f'last_rebalance:{m}', 'never')}")
+        for t, (q, p) in store.get_positions(m).items():
+            print(f"   {t:<16} {q:>10g} @ {p:,.2f}")
+    al = store.query_df("SELECT ts, level, market, message FROM alerts ORDER BY id DESC LIMIT 5")
+    if not al.empty:
+        print("\nrecent alerts:\n" + al.to_string(index=False))
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(prog="fundforge", description="Autonomous AI stock trading system")
+    ap.add_argument("-c", "--config", default=None, help="path to settings.yaml")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("demo"); p.add_argument("--days", type=int, default=60); p.add_argument("--trials", type=int, default=1)
+    p = sub.add_parser("backtest"); p.add_argument("-m", "--market"); p.add_argument("--trials", type=int, default=1)
+    p = sub.add_parser("run"); p.add_argument("--poll", type=int, default=30)
+    sub.add_parser("once")
+    p = sub.add_parser("rebalance"); p.add_argument("-m", "--market", required=True)
+    p.add_argument("--flatten", action="store_true", help="sell everything in this market")
+    sub.add_parser("news")
+    p = sub.add_parser("daily", help="close-of-day job: mark to market, risk, flags, summary")
+    p.add_argument("-m", "--market")
+    p = sub.add_parser("summary"); p.add_argument("-m", "--market")
+    p.add_argument("--format", choices=["text", "html", "json"], default="text")
+    sub.add_parser("status")
+    sub.add_parser("report")
+    p = sub.add_parser("kill"); p.add_argument("-m", "--market")
+    p = sub.add_parser("resume"); p.add_argument("-m", "--market")
+    sub.add_parser("live-check")
+    args = ap.parse_args(argv)
+
+    cfg = Config.load(args.config)
+    setup_logging(cfg, args.verbose)
+
+    if args.cmd == "demo":
+        return cmd_demo(cfg, args)
+    if args.cmd == "backtest":
+        return cmd_backtest(cfg, args)
+    if args.cmd == "status":
+        return cmd_status(cfg, args)
+
+    from .engine import Engine
+
+    eng = Engine(cfg)
+    if args.cmd == "run":
+        if cfg.get("mode") == "live":
+            ok, why = eng.live_allowed()
+            if not ok:
+                sys.exit(f"Refusing to start in LIVE mode: {why}")
+        eng.run_forever(args.poll)
+    elif args.cmd == "once":
+        print("ran:", eng.run_once())
+    elif args.cmd == "rebalance":
+        r = eng.job_rebalance(args.market, flatten=args.flatten)
+        print(f"placed {len(r['placed'])}, rejected {len(r['rejected'])}, vetoed {len(r['vetoed'])}")
+    elif args.cmd == "news":
+        print("new headlines:", eng.job_news())
+    elif args.cmd in ("daily", "summary"):
+        from .daily_report import render_html, render_text, to_json
+        markets = [args.market] if args.market else cfg.enabled_markets()
+        sums = []
+        for m in markets:
+            if args.cmd == "daily":
+                sums.append(eng.job_daily(m)["summary"])
+            else:
+                sums.append(eng.summary(m, eng._state(m)))
+        fmt = getattr(args, "format", "text")
+        print(to_json(sums) if fmt == "json" else render_html(sums) if fmt == "html" else render_text(sums))
+    elif args.cmd == "report":
+        eng.write_report()
+        print(cfg.resolve(cfg.get("report_path")))
+    elif args.cmd == "kill":
+        eng.risk.trip_kill("manual kill from command line", args.market)
+        print("kill switch ON — no new buys. Use `resume` to re-enable.")
+    elif args.cmd == "resume":
+        eng.risk.resume(args.market)
+        print("resumed")
+    elif args.cmd == "live-check":
+        ok, rep = eng.live_gate()
+        print(rep + f"\n=> {'PASS' if ok else 'NOT YET'}")
+
+
+if __name__ == "__main__":
+    main()

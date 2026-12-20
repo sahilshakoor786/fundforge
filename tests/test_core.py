@@ -1,0 +1,214 @@
+"""Core safety tests. Run: python -m pytest -q"""
+from __future__ import annotations
+
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from fundforge.config import Config
+from fundforge.data.prices import ReplayProvider, SyntheticProvider, to_panel
+from fundforge.execution.paper import PaperBroker
+from fundforge.features.sentiment import LexiconSentiment, promo_score
+from fundforge.features.technical import compute_features
+from fundforge.models.ranker import CrossSectionalRanker, make_labels
+from fundforge.risk.manager import RiskManager
+from fundforge.storage import Store
+from fundforge.strategy.portfolio import PlannedOrder, affordable, select_and_weight, targets_to_orders
+from fundforge.surveillance.manipulation import manipulation_scores
+
+TICKERS = [f"T{i:02d}.NS" for i in range(30)]
+
+
+@pytest.fixture(scope="module")
+def synth():
+    prov = SyntheticProvider(seed=3, years=3, end=date(2026, 6, 30), n_pumps=4)
+    hist = prov.history(TICKERS, date(2023, 1, 1), date(2026, 6, 30))
+    return prov, hist, to_panel({t: hist[t] for t in TICKERS})
+
+
+@pytest.fixture()
+def store(tmp_path):
+    return Store(tmp_path / "t.db")
+
+
+RISK = {"max_position_pct": 0.15, "max_gross_exposure": 0.95, "daily_loss_halt_pct": 0.03,
+        "max_drawdown_kill_pct": 0.15, "max_orders_per_day": 30, "max_order_value_pct": 0.20,
+        "price_sanity_pct": 0.06, "stale_data_days": 4, "allow_short": False,
+        "exclusions": ["JSWSTEEL.NS"]}
+
+
+# ----------------------------------------------------------------- look-ahead
+def test_features_have_no_lookahead(synth):
+    """Features at date t must not change when future data is appended."""
+    _, hist, panel = synth
+    cut = panel["close"].index[-60]
+    trunc = {k: v.loc[:cut] for k, v in panel.items()}
+    f_full = compute_features(panel)
+    f_trunc = compute_features(trunc)
+    for name in f_full:
+        a = f_full[name].loc[:cut].iloc[-5:]
+        b = f_trunc[name].iloc[-5:]
+        pd.testing.assert_frame_equal(a, b, check_exact=False, atol=1e-10, obj=name)
+
+
+def test_manipulation_scores_no_lookahead(synth):
+    _, _, panel = synth
+    cut = panel["close"].index[-40]
+    s_full, _ = manipulation_scores(panel, None, "NSE")
+    s_trunc, _ = manipulation_scores({k: v.loc[:cut] for k, v in panel.items()}, None, "NSE")
+    pd.testing.assert_frame_equal(s_full.loc[:cut].iloc[-5:], s_trunc.iloc[-5:], atol=1e-10)
+
+
+def test_training_is_purged(synth):
+    """A model used on date t may only learn from labels fully known by t."""
+    _, _, panel = synth
+    from fundforge.features.technical import stack_features
+    X = stack_features(compute_features(panel))
+    y, _ = make_labels(panel["close"], horizon=10)
+    m = CrossSectionalRanker({"min_train_rows": 500, "n_estimators": 20, "train_window_days": 400}, horizon=10)
+    dates = panel["close"].index
+    asof = dates[-50]
+    assert m.fit_asof(X, y, asof)
+    assert m.trained_until <= dates[dates.get_loc(asof) - 10]
+
+
+def test_replay_provider_hides_future(synth):
+    prov, _, _ = synth
+    asof = date(2025, 6, 2)
+    rp = ReplayProvider(prov, asof)
+    h = rp.history(TICKERS[:3], date(2024, 1, 1), date(2026, 6, 30))
+    assert all(df.index.max() <= pd.Timestamp(asof) for df in h.values())
+
+
+# ----------------------------------------------------------------- surveillance
+def test_detects_planted_pumps(synth):
+    prov, _, panel = synth
+    score, _ = manipulation_scores(panel, None, "NSE")
+    caught = 0
+    for ev in prov.events:
+        if ev["ticker"] in score.columns:
+            w = score.loc[ev["start"]:ev["end"], ev["ticker"]]
+            caught += int(w.max() >= 0.55)
+    assert caught >= max(1, len(prov.events) - 1)
+    # and it should not flag the whole market
+    assert (score >= 0.55).mean().mean() < 0.01
+
+
+def test_promo_language():
+    assert promo_score("XYZ MULTIBAGGER alert!! target 300% upside, buy now") > 0.7
+    assert promo_score("XYZ reports quarterly results in line with estimates") < 0.1
+    s = LexiconSentiment().score(["Company beats estimates, profit jumps", "Shares plunge after fraud probe"])
+    assert s[0] > 0 > s[1]
+
+
+# ----------------------------------------------------------------- portfolio
+def test_selection_respects_caps_and_bans():
+    comb = pd.Series(np.linspace(1, 0, 20), index=[f"S{i}" for i in range(20)])
+    vol = pd.Series(0.02, index=comb.index)
+    w = select_and_weight(comb, vol, held=set(), banned={"S0"}, top_k=5, max_pos=0.15, gross=0.95)
+    assert "S0" not in w and len(w) == 5
+    assert max(w.values()) <= 0.15 + 1e-12
+    assert sum(w.values()) <= 0.95 + 1e-9
+
+
+def test_hold_buffer_reduces_churn():
+    comb = pd.Series(np.linspace(1, 0, 20), index=[f"S{i}" for i in range(20)])
+    vol = pd.Series(0.02, index=comb.index)
+    w = select_and_weight(comb, vol, held={"S8"}, banned=set(), top_k=5, hold_buffer=2.0)
+    assert "S8" in w            # rank 9 is inside top 10 -> kept
+    w2 = select_and_weight(comb, vol, held={"S15"}, banned=set(), top_k=5, hold_buffer=2.0)
+    assert "S15" not in w2      # rank 16 is outside -> replaced
+
+
+def test_affordability_drops_unbuyable():
+    t = affordable({"CHEAP": 0.1, "PRICEY": 0.1}, equity=10000, prices={"CHEAP": 50, "PRICEY": 5000},
+                   max_pos=0.15)
+    assert "PRICEY" not in t and t["CHEAP"] <= 0.15
+
+
+def test_orders_sell_first_and_skip_small():
+    orders = targets_to_orders({"A": 0.10, "B": 0.10}, equity=100000, prices={"A": 100, "B": 100, "C": 100},
+                               positions={"C": 50, "B": 99})
+    assert orders[0].side == "SELL" and orders[0].ticker == "C"
+    assert all(o.ticker != "B" for o in orders)   # 99 -> 100 shares is too small to trade
+
+
+# ----------------------------------------------------------------- risk
+def test_risk_blocks_exclusions_shorts_and_bad_prices(store):
+    rm = RiskManager(RISK, store)
+    orders = [PlannedOrder("JSWSTEEL.NS", "BUY", 10, 1000), PlannedOrder("X.NS", "SELL", 5, 100),
+              PlannedOrder("Y.NS", "BUY", 10, 150), PlannedOrder("Z.NS", "BUY", 10, 100)]
+    d = rm.check_orders("NSE", orders, equity=100000, cash=100000, positions={},
+                        last_close={"Y.NS": 100, "Z.NS": 100, "JSWSTEEL.NS": 1000, "X.NS": 100},
+                        data_age_days=1, day="2026-01-05")
+    reasons = {o.ticker: r for o, r in d.rejected}
+    assert "exclusion" in reasons["JSWSTEEL.NS"]
+    assert "short" in reasons["X.NS"]
+    assert "from last close" in reasons["Y.NS"]
+    assert [o.ticker for o in d.approved] == ["Z.NS"]
+
+
+def test_risk_position_and_cash_limits(store):
+    rm = RiskManager(RISK, store)
+    d = rm.check_orders("NSE", [PlannedOrder("A.NS", "BUY", 190, 100)], equity=100000, cash=100000,
+                        positions={}, last_close={"A.NS": 100}, data_age_days=1, day="2026-01-05")
+    assert d.approved and d.approved[0].qty * 100 <= 0.15 * 100000 * 1.02
+    d2 = rm.check_orders("NSE", [PlannedOrder("A.NS", "BUY", 100, 100)], equity=100000, cash=3000,
+                         positions={}, last_close={"A.NS": 100}, data_age_days=1, day="2026-01-05")
+    assert not d2.approved  # 5% cash buffer leaves no room
+
+
+def test_kill_switch_and_daily_halt(store):
+    rm = RiskManager(RISK, store)
+    rm.update_equity("NSE", 100000, "2026-01-05")         # daily job after each close
+    assert rm.can_buy("NSE", "2026-01-06")[0]
+    rm.update_equity("NSE", 96000, "2026-01-06")          # -4% close to close
+    assert not rm.can_buy("NSE", "2026-01-07")[0]         # next session: no new buys
+    rm.update_equity("NSE", 96500, "2026-01-07")          # calm day clears the halt
+    assert rm.can_buy("NSE", "2026-01-08")[0]
+    assert not rm.intraday_check("NSE", 93000, "2026-01-08")   # -3.6% vs last close, live
+    assert not rm.can_buy("NSE", "2026-01-08")[0]
+    rm.update_equity("NSE", 84000, "2026-01-09")          # -16% from peak
+    assert rm.kill_switch_on("NSE")
+    d = rm.check_orders("NSE", [PlannedOrder("A.NS", "BUY", 1, 100), PlannedOrder("B.NS", "SELL", 1, 100)],
+                        equity=84000, cash=50000, positions={"B.NS": 5}, last_close={"A.NS": 100, "B.NS": 100},
+                        data_age_days=1, day="2026-01-07")
+    assert [o.side for o in d.approved] == ["SELL"]       # selling still allowed
+    rm.resume("NSE")
+    assert not rm.kill_switch_on("NSE")
+
+
+def test_stale_data_blocks_buys(store):
+    rm = RiskManager(RISK, store)
+    d = rm.check_orders("NSE", [PlannedOrder("A.NS", "BUY", 1, 100)], 100000, 100000, {}, {"A.NS": 100},
+                        data_age_days=9, day="2026-01-05")
+    assert not d.approved and "stale" in d.rejected[0][1]
+
+
+# ----------------------------------------------------------------- paper broker
+def test_paper_broker_costs_and_no_shorting(store):
+    b = PaperBroker("NSE", store, 10000, cost_bps_per_side=10, slippage_bps=5)
+    r = b.place("A.NS", "BUY", 10, 100, "c1")
+    assert r.ok and b.positions()["A.NS"] == 10
+    assert b.cash() < 10000 - 1000                     # paid slippage + costs
+    assert not b.place("A.NS", "SELL", 11, 100, "c2").ok
+    assert b.place("A.NS", "SELL", 10, 100, "c3").ok
+    assert b.cash() < 10000                            # a round trip costs money
+    assert "A.NS" not in b.positions()
+
+
+def test_live_mode_requires_explicit_opt_in(tmp_path, monkeypatch):
+    from fundforge.engine import Engine
+    cfg = Config.load(overrides={"mode": "live", "db_path": str(tmp_path / "x.db"),
+                                 "alerts": {"telegram": False}, "data": {"provider": "synthetic"}})
+    monkeypatch.delenv("FUNDFORGE_LIVE", raising=False)
+    eng = Engine(cfg)
+    ok, why = eng.live_allowed()
+    assert not ok and "FUNDFORGE_LIVE" in why
+    with pytest.raises(RuntimeError):
+        eng.broker("NSE")
+    monkeypatch.setenv("FUNDFORGE_LIVE", "I_ACCEPT_THE_RISK")
+    ok, why = eng.live_allowed()
+    assert not ok and "live gate" in why                 # no paper track record yet

@@ -1,0 +1,20 @@
+# systemd unit for a Linux server without Docker.
+#   sudo cp deploy/fundforge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now fundforge
+#   journalctl -u fundforge -f
+[Unit]
+Description=FundForge autonomous trading engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fundforge
+WorkingDirectory=/opt/fundforge
+ExecStart=/opt/fundforge/.venv/bin/python -m fundforge run
+Restart=always
+RestartSec=30
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

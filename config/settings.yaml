@@ -1,0 +1,183 @@
+# =====================================================================
+#  FundForge — configuration
+#  Every number here is a starting point, not a recommendation.
+#  Change one thing at a time, and re-run the backtest after each change.
+# =====================================================================
+
+# backtest | paper | live
+#  - paper: real market data, simulated (or broker-sandbox) orders. DEFAULT.
+#  - live : real orders with real money. Blocked until the live gate passes
+#           AND the environment variable FUNDFORGE_LIVE=I_ACCEPT_THE_RISK is set.
+mode: paper
+
+db_path: data/fundforge.db
+log_dir: logs
+report_path: reports/latest.html
+
+data:
+  provider: yfinance          # yfinance (real) | synthetic (offline demo/tests)
+  cache_dir: data/cache
+  history_years: 6            # how much daily history to keep for training
+  synthetic_seed: 7
+
+# ---------------------------------------------------------------------
+# Markets. Each market is an independent "sleeve" with its own capital,
+# currency, broker and trading hours. Turn markets on/off with enabled.
+# ---------------------------------------------------------------------
+markets:
+  NSE:
+    enabled: true
+    broker: paper             # paper | openalgo  (openalgo = any of 30+ Indian brokers)
+    currency: INR
+    timezone: Asia/Kolkata
+    open: "09:15"
+    close: "15:30"
+    rebalance_time: "09:45"   # orders go out 30 min after the open, when spreads settle
+    calendar: XBOM            # exchange_calendars code for holidays (optional package)
+    benchmark: "^NSEI"        # NIFTY 50
+    universe: nse_large       # list name in fundforge/data/universe.py
+    starting_capital: 100000  # paper capital, in INR
+    cost_bps_per_side: 12     # STT + stamp duty + exchange fees + GST + slippage, approx. VERIFY with your broker
+    min_avg_turnover: 200000000   # INR/day — skips illiquid stocks (manipulation magnets)
+    min_price: 50
+    lot_size: 1
+    flat_fee_per_sell: 16     # approx. DP charge per stock sold at many brokers (INR). VERIFY with yours.
+    min_position_value: 1500  # small accounts automatically hold fewer stocks so each is worth buying
+    # Optional per-market overrides of strategy/risk settings:
+    # top_k: 5
+    # max_position_pct: 0.25
+    # rebalance_every_days: 10
+  US:
+    enabled: true
+    broker: paper             # paper | alpaca  (alpaca paper account works from India for testing)
+    currency: USD
+    timezone: America/New_York
+    open: "09:30"
+    close: "16:00"
+    rebalance_time: "10:00"
+    calendar: XNYS
+    benchmark: "SPY"
+    universe: us_large
+    starting_capital: 1200    # paper capital, in USD
+    cost_bps_per_side: 5
+    min_avg_turnover: 50000000
+    min_price: 5
+    lot_size: 1
+    allow_fractional: true    # small accounts can't buy whole shares of $500 stocks; Alpaca supports fractions
+  HK:
+    enabled: false            # China exposure via Hong Kong H-shares; needs an LRS broker that trades HKEX
+    broker: paper
+    currency: HKD
+    timezone: Asia/Hong_Kong
+    open: "09:30"
+    close: "16:00"
+    rebalance_time: "10:00"
+    calendar: XHKG
+    benchmark: "^HSI"
+    universe: hk_china
+    starting_capital: 10000
+    cost_bps_per_side: 20     # HK stamp duty is significant
+    min_avg_turnover: 100000000
+    min_price: 1
+    lot_size: 100             # HK board lots vary by stock; 100 is a placeholder — check each stock
+
+# ---------------------------------------------------------------------
+# Strategy — the "brain"
+# ---------------------------------------------------------------------
+strategy:
+  horizon_days: 20            # model ranks stocks on their next ~1 month relative return
+  rebalance_every_days: 5     # trade at most once a week per market (low turnover = lower costs)
+  top_k: 8                    # how many stocks to hold per market
+  hold_buffer: 2.5            # keep a holding while it ranks inside top_k * hold_buffer (cuts churn)
+  score_smoothing_days: 5     # average the model's scores over the last N days (noisy daily scores = churn)
+  rebalance_band: 0.03        # only resize a holding if it is >3% of equity away from target
+  weighting: inverse_vol      # inverse_vol | equal
+  signal_weights:
+    ml: 1.0                   # machine-learning ranker
+    sentiment: 0.25           # news sentiment tilt
+    manipulation_penalty: 1.0
+  model:
+    train_window_days: 750    # ~3 years of daily data per training run
+    retrain_every_days: 20    # walk-forward: retrain roughly monthly
+    min_train_rows: 2000
+    n_estimators: 300
+    learning_rate: 0.03
+    num_leaves: 15
+    min_child_samples: 50
+    subsample: 0.8
+    colsample: 0.8
+  regime:
+    enabled: true             # cut exposure in falling, volatile markets
+    trend_ma_days: 200
+    vol_lookback_days: 20
+    confirm_days: 5           # a new regime must persist 5 days before exposure changes
+    exposure:                 # fraction of capital invested in each regime
+      bull_calm: 1.0
+      bull_volatile: 0.7
+      bear_calm: 0.5
+      bear_volatile: 0.25
+
+# ---------------------------------------------------------------------
+# Risk — hard limits. The risk manager can veto anything the AI wants.
+# ---------------------------------------------------------------------
+risk:
+  max_position_pct: 0.15      # no single stock above 15% of a sleeve
+  max_gross_exposure: 0.95    # always keep >= 5% cash
+  daily_loss_halt_pct: 0.03   # sleeve down 3% in a day -> no new trades until next session
+  max_drawdown_kill_pct: 0.15 # sleeve 15% below its peak -> KILL SWITCH (needs you to resume)
+  kill_action: stop_buying    # stop_buying | flatten  (flatten = sell everything when killed)
+  max_orders_per_day: 30
+  max_order_value_pct: 0.20   # single order can't exceed 20% of sleeve equity
+  price_sanity_pct: 0.06      # reject orders priced >6% away from last known price
+  max_orders_per_second: 8    # NSE rule: self-coded algos must stay under 10 orders/sec
+  stale_data_days: 4          # refuse to trade on price data older than this
+  allow_short: false          # LRS forbids margin; keep long-only everywhere
+  # Securities the bot must NEVER trade. Your employer's group companies are here
+  # because insider-trading rules (SEBI PIT) and your company's code of conduct apply
+  # to you. ADD any listed supplier, customer or partner you have unpublished info about.
+  exclusions:
+    - JSWSTEEL.NS
+    - JSWENERGY.NS
+    - JSWINFRA.NS
+    - JSWHL.NS
+    - JSWCEMENT.NS
+
+# ---------------------------------------------------------------------
+# Manipulation / pump-and-dump surveillance
+# ---------------------------------------------------------------------
+surveillance:
+  enabled: true
+  exclude_threshold: 0.55     # manipulation score above this -> stock is banned
+  cooloff_days: 30            # ...and stays banned this many days after the last flag
+
+# ---------------------------------------------------------------------
+# News & sentiment
+# ---------------------------------------------------------------------
+news:
+  enabled: true
+  interval_minutes: 60        # scan news every hour, 24/7
+  lookback_days: 7
+  sources: [google_news, yahoo_rss, gdelt]
+  sentiment_model: auto       # auto | finbert | lexicon   (auto = finbert if installed)
+  half_life_days: 2.0         # older headlines count less
+
+# Optional: an LLM reads the headlines of every NEW buy and can VETO it
+# (fraud allegations, regulator action, delisting, promotion campaigns).
+# It can never ADD a trade. Needs ANTHROPIC_API_KEY in .env.
+llm_review:
+  enabled: false
+  model: claude-haiku-5-5
+  max_calls_per_day: 60
+
+# ---------------------------------------------------------------------
+# Live-trading gate — the system refuses live mode until paper results earn it
+# ---------------------------------------------------------------------
+live_gate:
+  min_paper_trading_days: 60  # at least ~3 months of paper trading
+  min_paper_rebalances: 10
+  require_beat_benchmark: true
+  max_paper_drawdown_pct: 0.15
+
+alerts:
+  telegram: true              # needs TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID in .env
+  daily_summary: true
