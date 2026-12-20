@@ -260,3 +260,28 @@ def test_event_study_uses_first_tradable_open():
     assert abs(res.loc[0, "gap_before"] - 0.05) < 1e-9          # the jump we could not catch
     assert res.loc[0, "ar1"] < 0.001                             # day 40: open 105 -> close 105, minus cost
     assert res.loc[0, "ar3"] > 0.015                             # the drift after entry
+
+
+def test_news_shock_sells_held_stock_and_blocks_rebuy(tmp_path, monkeypatch):
+    from datetime import datetime, time as dtime, timezone
+    from fundforge.engine import Engine
+    cfg = Config.load(overrides={"mode": "paper", "db_path": str(tmp_path / "x.db"),
+                                 "alerts": {"telegram": False}, "data": {"provider": "synthetic"}})
+    eng = Engine(cfg)
+    b = eng.broker("US")
+    assert b.place("NVDA", "BUY", 1, 180.0, "seed").ok
+    now = datetime.now(timezone.utc)
+    news = [{"title": "Nvidia CEO Jensen Huang resigns, effective immediately", "url": "u1",
+             "published": now, "source": "t"},
+            {"title": "Nvidia unveils new chip", "url": "u2", "published": now, "source": "t"}]
+    monkeypatch.setattr(eng.news, "fetch", lambda t, n, m, d=1: news if t == "NVDA" else [])
+    monkeypatch.setattr(eng.pipe.provider, "latest_prices", lambda ts: {t: 160.0 for t in ts})
+    for mk in eng.markets.values():          # pretend every market is open right now
+        mk.open, mk.close = dtime(0, 0), dtime(23, 59)
+        monkeypatch.setattr(mk, "is_trading_day", lambda d: True)
+    assert eng.job_shock() == 1
+    assert "NVDA" not in b.positions()
+    o = eng.store.query_df("SELECT side, status, reason FROM orders WHERE ticker='NVDA' AND side='SELL'")
+    assert o.iloc[0]["status"] == "filled" and "mgmt_exit" in o.iloc[0]["reason"]
+    assert eng.store.kv_get("shock_block:US:NVDA")
+    assert eng.job_shock() == 0              # the same headline is not acted on twice

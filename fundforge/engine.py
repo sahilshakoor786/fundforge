@@ -156,6 +156,89 @@ class Engine:
         log.info("news scan stored %d new headlines", total)
         return total
 
+    # ------------------------------------------------------------ news shocks
+    def job_shock(self) -> int:
+        """Fast check (every few minutes) of the news about stocks we HOLD.
+
+        A severe bad event (CEO/MD exit, fraud/probe/default, accident, profit warning)
+        sells the whole position at once if its market is open, otherwise at the next
+        open, and blocks the stock from being bought again for `block_days`.
+        """
+        from .data.universe import get_universe
+        from .events.classify import classify
+
+        sc = self.cfg.get("news.shock_watch", {}) or {}
+        kinds = set(sc.get("kinds", ["mgmt_exit", "legal_trouble", "accident", "results_bad"]))
+        max_age = float(sc.get("max_age_minutes", 240))
+        block_days = int(sc.get("block_days", 10))
+        now = datetime.now(timezone.utc)
+        sold = 0
+        for m, mk in self.markets.items():
+            if self._stop:
+                break
+            b = self.broker(m)
+            held = b.positions()
+            queue = self.store.kv_get(f"shock_queue:{m}", {}) or {}
+            if held:
+                names = get_universe(self.cfg.market(m)["universe"])
+                seen = set(self.store.kv_get(f"shock_seen:{m}", []) or [])
+                for t in held:
+                    if t in queue or self._stop:
+                        continue
+                    try:
+                        items = self.news.fetch(t, names.get(t, t), m, 1)
+                    except Exception as e:
+                        log.warning("shock news fetch failed for %s: %s", t, e)
+                        continue
+                    for it in sorted(items, key=lambda x: x["published"], reverse=True):
+                        if it["url"] in seen:
+                            continue
+                        seen.add(it["url"])
+                        if (now - it["published"]).total_seconds() / 60 > max_age:
+                            continue
+                        ev = classify(it["title"])
+                        if ev and ev.direction < 0 and ev.kind in kinds:
+                            queue[t] = {"kind": ev.kind, "title": it["title"][:200], "at": now.isoformat()}
+                            self.store.alert("WARN", f"news shock {t}: {ev.kind}: {it['title'][:150]}", m)
+                            log.warning("news shock %s %s: %s", m, t, it["title"][:150])
+                            break
+                self.store.kv_set(f"shock_seen:{m}", sorted(seen)[-3000:])
+            local = now.astimezone(mk.tz)
+            today = local.date()
+            is_open = (mk.is_trading_day(today) and mk.local_dt(today, mk.open) <= local
+                       < mk.local_dt(today, mk.close))
+            if queue and is_open:
+                for t, info in list(queue.items()):
+                    q = b.positions().get(t, 0)
+                    if q <= 0:
+                        queue.pop(t, None)
+                        continue
+                    px = (b.quotes([t]) or {}).get(t)
+                    if not px:
+                        try:
+                            px = self.pipe.provider.latest_prices([t]).get(t)
+                        except Exception:
+                            px = None
+                    if not px:
+                        continue
+                    cid = f"FF-{m}-{today.isoformat()}-{t}-SHOCK"
+                    if self.store.order_exists(cid):
+                        queue.pop(t, None)
+                        continue
+                    res = b.place(t, "SELL", q, px, cid)
+                    self.store.record_order(m, t, "SELL", q, res.avg_price or px, res.status,
+                                            f"news shock: {info['kind']}: {info['title'][:150]}",
+                                            self.mode, res.broker_id, cid)
+                    if res.ok:
+                        sold += 1
+                        queue.pop(t, None)
+                        self.store.kv_set(f"shock_block:{m}:{t}",
+                                          (today + timedelta(days=block_days)).isoformat())
+                        self.notifier.send(f"⚡ News shock — sold {q:g} {t} @ ~{px:,.2f}: {info['title'][:120]}")
+            self.store.kv_set(f"shock_queue:{m}", queue)
+        self.store.kv_set("last_shock", now.isoformat())
+        return sold
+
     def _state(self, m: str, refresh: bool = True) -> MarketState:
         if refresh or m not in self._states:
             self._states[m] = self.pipe.build(m)
@@ -224,6 +307,10 @@ class Engine:
             d, scores = self.scores_now(m, state, mdl)
             est_equity = b.equity(state.panel["close"].iloc[-1].dropna().to_dict())
             targets, table, banned = compute_targets(state, d, scores, set(held_q), self.cfg, equity=est_equity)
+            for t in list(targets):   # sold on a news shock recently -> no re-buy yet
+                until = self.store.kv_get(f"shock_block:{m}:{t}")
+                if until and until >= day and held_q.get(t, 0) <= 0:
+                    targets.pop(t, None)
         tickers = sorted(set(targets) | set(held_q))
         prices = b.quotes(tickers) if tickers else {}
         if len(prices) < len(tickers):
@@ -359,6 +446,12 @@ class Engine:
         if self.cfg.get("news.enabled", True) and (
                 not last_news or (now_utc - datetime.fromisoformat(last_news)).total_seconds() >= interval * 60):
             jobs.append(("news", self.job_news))
+        sc = self.cfg.get("news.shock_watch", {}) or {}
+        if sc.get("enabled", True):
+            last_shock = self.store.kv_get("last_shock")
+            if not last_shock or (now_utc - datetime.fromisoformat(last_shock)).total_seconds() >= \
+                    float(sc.get("interval_minutes", 3)) * 60:
+                jobs.append(("shock", self.job_shock))
         for m, mk in self.markets.items():
             every = int(market_param(self.cfg, m, "rebalance_every_days", "strategy", 5))
             local = now_utc.astimezone(mk.tz)
@@ -394,6 +487,12 @@ class Engine:
                 break
             backoff = self.store.kv_get(f"backoff:{name}")
             if backoff and datetime.fromisoformat(backoff) > now:
+                continue
+            if name == "shock":         # fast news watch on holdings -> its own thread
+                if getattr(self, "_shock_thread", None) is None or not self._shock_thread.is_alive():
+                    self._shock_thread = threading.Thread(target=self._safe, args=(name, fn), daemon=True)
+                    self._shock_thread.start()
+                    ran.append(name)
                 continue
             if name == "news":          # slow network job -> background thread
                 if self._news_thread is None or not self._news_thread.is_alive():

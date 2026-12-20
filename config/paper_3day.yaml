@@ -136,6 +136,16 @@ news:
   - gdelt
   sentiment_model: auto
   half_life_days: 2.0
+  shock_watch:
+    enabled: true
+    interval_minutes: 3
+    max_age_minutes: 240
+    block_days: 10
+    kinds:
+    - mgmt_exit
+    - legal_trouble
+    - accident
+    - results_bad
 llm_review:
   enabled: false
   model: claude-haiku-5-5
