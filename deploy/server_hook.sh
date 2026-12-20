@@ -6,6 +6,7 @@ cd /opt/fundforge/app || exit 0
 cat > /etc/cron.d/fundforge <<'CRON'
 */10 * * * * root /usr/local/bin/fundforge-snapshot
 */5 * * * * root /usr/local/bin/fundforge-update
+30 10 * * 0 root cd /opt/fundforge/app && sudo -u fundforge .venv/bin/python -m fundforge -c config/paper_3day.yaml news-model --months 1 > reports/news_model_log.txt 2>&1
 CRON
 PY=.venv/bin/python
 CFG=config/paper_3day.yaml

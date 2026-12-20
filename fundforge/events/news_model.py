@@ -126,6 +126,15 @@ def collect(cfg, months: int = 3, path: Path | None = None, pause: float = 5.0) 
             rows += own.dropna(subset=["ts"]).to_dict("records")
     except Exception as e:
         log.info("no stored news to add: %s", e)
+    try:   # headlines the news-event trader collected live (every Indian listed company + US/HK)
+        from ..storage import Store
+        ev = Store(cfg.resolve(cfg.get("events.db_path", "data/events_paper.db")))
+        live = ev.query_df("SELECT ticker, market, ts, title, source FROM news_live")
+        if len(live):
+            live["ts"] = pd.to_datetime(live["ts"], utc=True, errors="coerce")
+            rows += live.dropna(subset=["ts"]).to_dict("records")
+    except Exception as e:
+        log.info("no live headlines to add: %s", e)
     df = pd.concat([old, pd.DataFrame(rows)], ignore_index=True)
     df["ts"] = pd.to_datetime(df["ts"], utc=True, errors="coerce")
     df = df.dropna(subset=["ts", "title"])
