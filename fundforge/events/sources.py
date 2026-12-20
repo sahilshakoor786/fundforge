@@ -46,7 +46,7 @@ def _bse_session() -> requests.Session:
     return s
 
 
-def fetch_bse(start: date, end: date, subcats=BSE_SUBCATS, pause: float = 0.35,
+def fetch_bse(start: date, end: date, subcats=BSE_SUBCATS, pause: float = 2.5,
               session: requests.Session | None = None) -> list[dict]:
     s = session or _bse_session()
     out: list[dict] = []
@@ -59,12 +59,19 @@ def fetch_bse(start: date, end: date, subcats=BSE_SUBCATS, pause: float = 0.35,
                 params = {"pageno": page, "strCat": cat, "strPrevDate": d0.strftime("%Y%m%d"),
                           "strScrip": "", "strSearch": "P", "strToDate": d1.strftime("%Y%m%d"),
                           "strType": "C", "subcategory": sub}
-                try:
-                    r = s.get(BSE_API, params=params, timeout=30)
-                    rows = r.json().get("Table") or []
-                except Exception as e:
-                    log.warning("BSE fetch failed %s %s p%d: %s", sub, d0, page, e)
-                    rows = []
+                rows, r = [], None
+                for attempt in (1, 2):
+                    try:
+                        r = s.get(BSE_API, params=params, timeout=30)
+                        rows = r.json().get("Table") or []
+                        break
+                    except Exception as e:
+                        if attempt == 1:
+                            log.warning("BSE %s %s p%d: HTTP %s %r — retrying in 20s", sub, d0, page,
+                                        getattr(r, "status_code", "?"), (getattr(r, "text", "") or "")[:120])
+                            time.sleep(20)
+                        else:
+                            log.warning("BSE fetch failed %s %s p%d: %s", sub, d0, page, e)
                 for x in rows:
                     ev = _bse_event(x, sub)
                     if ev:
@@ -122,9 +129,11 @@ TICKER_RX = re.compile(r"\(([A-Z][A-Z.\-]{0,6})(?:,\s*[A-Z.\-]+)*\)\s*\(CIK")
 
 def fetch_sec(start: date, end: date, user_agent: str, pause: float = 0.25) -> list[dict]:
     s = requests.Session()
-    s.headers.update({"User-Agent": user_agent, "Accept": "application/json"})
+    s.headers.update({"User-Agent": user_agent, "Accept": "application/json",
+                      "Accept-Encoding": "gzip, deflate", "Host": "efts.sec.gov"})
     out: list[dict] = []
     seen: set[tuple] = set()
+    fails = 0
     for q, kind in SEC_QUERIES:
         d0 = start
         while d0 <= end:
@@ -133,12 +142,18 @@ def fetch_sec(start: date, end: date, user_agent: str, pause: float = 0.25) -> l
             while True:
                 params = {"q": q, "forms": "8-K", "dateRange": "custom", "startdt": d0.isoformat(),
                           "enddt": d1.isoformat(), "from": frm}
+                r = None
                 try:
                     r = s.get(EFTS, params=params, timeout=30)
                     hits = r.json().get("hits", {}).get("hits", [])
                 except Exception as e:
-                    log.warning("SEC search failed %s %s: %s", q, d0, e)
+                    log.warning("SEC search failed %s %s: HTTP %s %r", q, d0, getattr(r, "status_code", "?"),
+                                (getattr(r, "text", "") or "")[:160])
                     hits = []
+                    fails += 1
+                    if fails >= 5:
+                        log.warning("SEC search keeps failing; skipping SEC")
+                        return out
                 for h in hits:
                     src = h.get("_source", {})
                     names = " ".join(src.get("display_names") or [])

@@ -18,7 +18,7 @@ if ! grep -q "mean daily IC" reports/backtest_output.txt 2>/dev/null || ! grep -
 fi
 # News-event study (orders/contracts, approvals, results...): run once per version, after the backtest.
 pkill -f "while pgrep -f 'fundforge" 2>/dev/null   # an earlier waiting loop that matched itself
-if ! grep -q "event-study v1" reports/event_study.txt 2>/dev/null && ! pgrep -f "[r]un_event_study.sh" >/dev/null \
+if ! grep -q "event-study v2" reports/event_study.txt 2>/dev/null && ! pgrep -f "[r]un_event_study.sh" >/dev/null \
    && ! pgrep -f "[m] fundforge -c config/paper_3day.yaml event-study" >/dev/null; then
   nohup bash deploy/run_event_study.sh >/dev/null 2>&1 &
 fi

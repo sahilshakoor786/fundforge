@@ -22,7 +22,7 @@ OPEN_T = {"NSE": dtime(9, 15), "US": dtime(9, 30)}
 CLOSE_T = {"NSE": dtime(15, 30), "US": dtime(16, 0)}
 COST_ROUND_TRIP = {"NSE": 0.0035, "US": 0.0010}   # STT+brokerage+slippage / spread+slippage
 BENCH = {"NSE": "^NSEI", "US": "SPY"}
-VERSION = "event-study v1"
+VERSION = "event-study v2"
 
 
 def entry_index(dates: pd.DatetimeIndex, ts: pd.Timestamp, market: str, date_only: bool) -> int | None:

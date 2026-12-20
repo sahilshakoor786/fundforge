@@ -175,6 +175,7 @@ def main(argv=None) -> None:
     p.add_argument("--start", default="2023-01-01"); p.add_argument("--end", default=None)
     p.add_argument("--sources", default="bse,sec,dod"); p.add_argument("--refresh", action="store_true")
     p.add_argument("--out", default="reports/event_study.txt")
+    sub.add_parser("event-run", help="paper-trade news events (separate service)")
     args = ap.parse_args(argv)
 
     cfg = Config.load(args.config)
@@ -186,6 +187,9 @@ def main(argv=None) -> None:
         return cmd_backtest(cfg, args)
     if args.cmd == "status":
         return cmd_status(cfg, args)
+    if args.cmd == "event-run":
+        from .events.live import cmd_event_run
+        return cmd_event_run(cfg, args)
     if args.cmd == "event-study":
         from .events.run import cmd_event_study
         return cmd_event_study(cfg, args)
