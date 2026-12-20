@@ -59,12 +59,52 @@ HK_CHINA = {
 UNIVERSES = {"nse_large": NSE_LARGE, "us_large": US_LARGE, "hk_china": HK_CHINA}
 
 
+# Bigger lists downloaded from the exchange's own index files (refreshed monthly).
+DYNAMIC = {
+    "nse_200": ("nifty200.csv", ["https://archives.nseindia.com/content/indices/ind_nifty200list.csv",
+                                 "https://www.niftyindices.com/IndexConstituent/ind_nifty200list.csv"], "nse_large"),
+}
+
+
+def dynamic_universe(name: str, data_dir: str = "data") -> dict[str, str]:
+    """NIFTY 200 etc.: ticker -> company name from NSE's published list; falls back to the starter list."""
+    import time
+    from pathlib import Path
+
+    import pandas as pd
+    fname, urls, fallback = DYNAMIC[name]
+    p = Path(data_dir) / fname
+    if not p.exists() or time.time() - p.stat().st_mtime > 30 * 86400:
+        import requests
+        for u in urls:
+            try:
+                r = requests.get(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+                if r.status_code == 200 and "Symbol" in r.text[:500]:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(r.text)
+                    break
+            except Exception:
+                continue
+    if p.exists():
+        try:
+            df = pd.read_csv(p)
+            df.columns = [c.strip() for c in df.columns]
+            out = {f"{str(s).strip()}.NS": str(n).strip() for s, n in zip(df["Symbol"], df["Company Name"])}
+            if len(out) >= 50:
+                return out
+        except Exception:
+            pass
+    return dict(UNIVERSES[fallback])
+
+
 def get_universe(spec) -> dict[str, str]:
     """`spec` is a universe name, a list of tickers, or a ticker->name dict."""
     if isinstance(spec, dict):
         return dict(spec)
     if isinstance(spec, (list, tuple)):
         return {t: t.split(".")[0] for t in spec}
+    if spec in DYNAMIC:
+        return dynamic_universe(spec)
     if spec in UNIVERSES:
         return dict(UNIVERSES[spec])
     raise KeyError(f"Unknown universe '{spec}'. Options: {list(UNIVERSES)} or a list of tickers.")

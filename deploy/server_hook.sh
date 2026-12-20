@@ -79,6 +79,10 @@ fi
 if ! grep -q "model-lab v1" reports/model_lab.txt 2>/dev/null && ! pgrep -f "[m] fundforge -c config/paper_3day.yaml model-lab" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG model-lab > reports/model_lab_log.txt 2>&1 &
 fi
+# Universe lab (NIFTY 200 vs the 60 big names) once, after the model lab, low priority.
+if ! grep -q "universe-lab v1" reports/universe_lab.txt 2>/dev/null && ! pgrep -f "[u]niverse-lab" >/dev/null; then
+  nohup bash -c 'while pgrep -f "[m] fundforge -c config/paper_3day.yaml model-lab" >/dev/null; do sleep 30; done; sudo -u fundforge nice -n 15 .venv/bin/python -m fundforge -c config/paper_3day.yaml universe-lab > reports/universe_lab_log.txt 2>&1' >/dev/null 2>&1 &
+fi
 # Research (source check, news-event study, news-reaction model): restart only when its version changes.
 RV=$(cat deploy/research_version 2>/dev/null)
 if [ ! -f /opt/fundforge/.research_version ] && pgrep -f "[r]un_research.sh" >/dev/null; then

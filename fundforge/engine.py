@@ -113,6 +113,8 @@ class Engine:
         s = strategy_cfg(self.cfg, m)
         horizon = int(s.get("horizon_days", 20))
         every = int(s.get("model", {}).get("retrain_every_days", 20))
+        # the stock list is part of the model: a new list means a fresh model
+        model_cfg = {**s.get("model", {}), "universe": str(self.cfg.market(m).get("universe"))}
         path = self.model_path(m)
         last = state.dates[-1]
         if path.exists() and not force:
@@ -120,9 +122,9 @@ class Engine:
             if mdl.trained_until is not None:
                 age = len(state.dates[(state.dates > mdl.trained_until) & (state.dates <= last)]) - horizon
                 if age < every and mdl.features == list(state.X.columns) and mdl.horizon == horizon \
-                        and mdl.cfg == s.get("model", {}):
+                        and mdl.cfg == model_cfg:
                     return mdl
-        mdl = CrossSectionalRanker(s.get("model", {}), horizon)
+        mdl = CrossSectionalRanker(model_cfg, horizon)
         if not mdl.fit_asof(state.X, state.y_rank, last):
             raise RuntimeError(f"{m}: not enough history to train the model")
         mdl.save(path)

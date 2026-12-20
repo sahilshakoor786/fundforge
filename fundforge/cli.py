@@ -184,6 +184,8 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/source_check.txt")
     p = sub.add_parser("model-lab", help="try versions of the ranking model on ~5 years of real prices")
     p.add_argument("--out", default="reports/model_lab.txt")
+    p = sub.add_parser("universe-lab", help="does the model do better choosing from more stocks (NIFTY 200)?")
+    p.add_argument("--out", default="reports/universe_lab.txt")
     p = sub.add_parser("news-model", help="learn how prices reacted to headlines, test on unseen days")
     p.add_argument("--months", type=int, default=3); p.add_argument("--no-collect", action="store_true")
     p.add_argument("--out", default="reports/news_model.txt")
@@ -210,6 +212,9 @@ def main(argv=None) -> None:
     if args.cmd == "model-lab":
         from .backtest.model_lab import cmd_model_lab
         return cmd_model_lab(cfg, args)
+    if args.cmd == "universe-lab":
+        from .backtest.model_lab import cmd_universe_lab
+        return cmd_universe_lab(cfg, args)
     if args.cmd == "news-model":
         from .events.news_model import cmd_news_model
         return cmd_news_model(cfg, args)

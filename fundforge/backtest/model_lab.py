@@ -120,3 +120,65 @@ def cmd_model_lab(cfg: Config, args) -> None:
     txt = "\n".join(L) + "\n"
     Path(args.out).write_text(txt)
     print(txt)
+
+
+# ------------------------------------------------------------------ bigger stock lists
+UNIVERSE_VERSION = "universe-lab v1"
+UNIVERSE_SUITE = {   # market -> version -> (stock list or None for the current one, model overrides)
+    "NSE": {
+        "current":          (None, {}),
+        "nifty200":         ("nse_200", {}),
+        "nifty200_simpler": ("nse_200", {"model": {"num_leaves": 7, "min_child_samples": 200}}),
+        "nifty200_h5d":     ("nse_200", {"horizon_days": 5}),
+        "nifty200_h10d":    ("nse_200", {"horizon_days": 10}),
+    },
+}
+
+
+def cmd_universe_lab(cfg: Config, args) -> None:
+    """Does the model rank better with more stocks to choose from (NIFTY 200 instead of 60 big names)?"""
+    n_trials = len(VARIANTS) + sum(len(v) for v in UNIVERSE_SUITE.values())   # count every version ever tried
+    rows: list[dict] = []
+    L = [f"=== {UNIVERSE_VERSION} ===",
+         "Same test as model-lab, but choosing from more stocks (NIFTY 200 incl. mid caps) instead of the 60 big ones.",
+         "Same rule: switch only if deflated Sharpe is 0.10+ higher, daily IC (10-day ranking) is higher, and the",
+         "worst fall is at most 5 points deeper. Note: both lists are TODAY's members, which flatters old results.",
+         f"{'market':<5} {'version':<17} {'stocks':>6} {'yearly':>8} {'vs index':>9} {'worst fall':>10} {'sharpe':>7} "
+         f"{'deflated':>9} {'daily IC':>9} {'trades':>7}"]
+    for m, vs in UNIVERSE_SUITE.items():
+        if not cfg.get(f"markets.{m}.enabled"):
+            continue
+        st_key, st = None, None
+        for name, (uni, sov) in vs.items():
+            c2 = _apply(cfg, m, sov, {"universe": uni} if uni else {})
+            key = uni or "base"
+            if key != st_key:
+                st = None                                   # free the old list's data first (1 GB server)
+                st = Pipeline(c2).build(m)
+                st_key = key
+            s = strategy_cfg(c2, m)
+            h = int(s.get("horizon_days", 20))
+            st2 = st
+            if h != int(strategy_cfg(cfg, m).get("horizon_days", 20)):
+                yr, ye = make_labels(st.panel["close"], h)
+                st2 = dataclasses.replace(st, y_rank=yr, y_excess=ye)
+            preds = CrossSectionalRanker(s.get("model", {}), h).walk_forward(st2.X, st2.y_rank)
+            r = run_backtest(st2, c2, preds=preds, n_trials=n_trials)
+            x = r.stats
+            ic = information_coefficient(preds, make_labels(st.panel["close"], 10)[1])
+            row = {"market": m, "variant": name, "cagr": x.get("cagr", 0), "excess": x.get("excess_cagr", 0),
+                   "maxdd": x.get("max_drawdown", 0), "sharpe": x.get("sharpe", 0), "dsr": x.get("dsr", 0),
+                   "ic": float(ic.mean()) if len(ic) else 0.0, "trades": len(r.trades)}
+            rows.append(row)
+            L.append(f"{m:<5} {name:<17} {st.panel['close'].shape[1]:>6} {row['cagr'] * 100:>7.2f}% "
+                     f"{row['excess'] * 100:>8.2f}% {row['maxdd'] * 100:>9.2f}% {row['sharpe']:>7.2f} "
+                     f"{row['dsr']:>9.2f} {row['ic']:>9.4f} {row['trades']:>7}")
+            print(L[-1], flush=True)
+        L.append("")
+    w = winners(rows)
+    L.append("WINNERS (by the rule above):")
+    for m, v in sorted(w.items()):
+        L.append(f"  {m}: {v}" + ("  (keep the current list and model)" if v == "current" else ""))
+    txt = "\n".join(L) + "\n"
+    Path(args.out).write_text(txt)
+    print(txt)
