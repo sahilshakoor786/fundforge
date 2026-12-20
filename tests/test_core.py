@@ -262,29 +262,44 @@ def test_event_study_uses_first_tradable_open():
     assert res.loc[0, "ar3"] > 0.015                             # the drift after entry
 
 
-def test_news_shock_sells_held_stock_and_blocks_rebuy(tmp_path, monkeypatch):
+def test_news_shock_rules(tmp_path, monkeypatch):
     from datetime import datetime, time as dtime, timezone
     from fundforge.engine import Engine
     cfg = Config.load(overrides={"mode": "paper", "db_path": str(tmp_path / "x.db"),
-                                 "alerts": {"telegram": False}, "data": {"provider": "synthetic"}})
+                                 "alerts": {"telegram": False}, "data": {"provider": "synthetic"},
+                                 "news": {"shock_watch": {"min_sources": 2, "gap_limit": 0.08}}})
     eng = Engine(cfg)
     b = eng.broker("US")
-    assert b.place("NVDA", "BUY", 1, 180.0, "seed").ok
+    for t in ("NVDA", "AMD", "INTC"):
+        assert b.place(t, "BUY", 1, 100.0, f"seed-{t}").ok
     now = datetime.now(timezone.utc)
-    news = [{"title": "Nvidia CEO Jensen Huang resigns, effective immediately", "url": "u1",
-             "published": now, "source": "t"},
-            {"title": "Nvidia unveils new chip", "url": "u2", "published": now, "source": "t"}]
-    monkeypatch.setattr(eng.news, "fetch", lambda t, n, m, d=1: news if t == "NVDA" else [])
+    news = {
+        # confirmed by two publishers, price only -6% -> sell
+        "NVDA": [{"title": "Nvidia CEO Jensen Huang resigns, effective immediately", "url": "a", "published": now, "source": "Reuters"},
+                 {"title": "Jensen Huang resigns as Nvidia CEO effective immediately", "url": "b", "published": now, "source": "CNBC"},
+                 {"title": "Nvidia unveils new chip", "url": "c", "published": now, "source": "Verge"}],
+        # confirmed, but already -15% at the open and not business damage -> hold
+        "AMD": [{"title": "AMD CEO resigns effective immediately", "url": "d", "published": now, "source": "Reuters"},
+                {"title": "AMD chief executive resigns with immediate effect", "url": "e", "published": now, "source": "Bloomberg"}],
+        # only ONE publisher -> not confirmed -> nothing
+        "INTC": [{"title": "Intel CEO resigns effective immediately", "url": "f", "published": now, "source": "SomeBlog"}],
+    }
+    monkeypatch.setattr(eng.news, "fetch", lambda t, n, m, d=1: news.get(t, []))
+    prev = {"NVDA": 170.0, "AMD": 188.0, "INTC": 170.0}
+    monkeypatch.setattr(eng, "_prev_close", lambda m, t, today: prev.get(t))
     monkeypatch.setattr(eng.pipe.provider, "latest_prices", lambda ts: {t: 160.0 for t in ts})
-    for mk in eng.markets.values():          # pretend every market is open right now
+    for mk in eng.markets.values():
         mk.open, mk.close = dtime(0, 0), dtime(23, 59)
         monkeypatch.setattr(mk, "is_trading_day", lambda d: True)
     assert eng.job_shock() == 1
-    assert "NVDA" not in b.positions()
-    o = eng.store.query_df("SELECT side, status, reason FROM orders WHERE ticker='NVDA' AND side='SELL'")
-    assert o.iloc[0]["status"] == "filled" and "mgmt_exit" in o.iloc[0]["reason"]
+    pos = b.positions()
+    assert "NVDA" not in pos and "AMD" in pos and "INTC" in pos
     assert eng.store.kv_get("shock_block:US:NVDA")
-    assert eng.job_shock() == 0              # the same headline is not acted on twice
+    # business damage sells even after a big gap
+    news["AMD"] = [{"title": "AMD files for bankruptcy", "url": "g", "published": now, "source": "Reuters"},
+                   {"title": "AMD bankruptcy filing shocks market", "url": "h", "published": now, "source": "WSJ"}]
+    assert eng.job_shock() == 1 and "AMD" not in b.positions()
+    assert eng.job_shock() == 0              # nothing acted on twice
 
 
 def test_news_model_learns_planted_reaction():

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import time as _time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -26,7 +27,7 @@ from ..execution.paper import PaperBroker
 from ..markets import Market
 from ..storage import Store
 from . import sources
-from .classify import classify
+from .classify import classify, kind_bucket
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,10 @@ class EventTrader:
         self.store.execute("""CREATE TABLE IF NOT EXISTS news_live (ticker TEXT, market TEXT, ts TEXT, title TEXT,
                               url TEXT, source TEXT, kind TEXT, direction INTEGER, pred1 REAL, pred3 REAL,
                               PRIMARY KEY (ticker, url))""")
+        try:
+            self.store.execute("ALTER TABLE news_live ADD COLUMN seen_at TEXT")
+        except Exception:
+            pass   # already there
         self._matcher = None
         self._model = None
         self._model_mtime = 0.0
@@ -100,7 +105,7 @@ class EventTrader:
                "gap": px / float(c[-1]) - 1, "mom5": c[-1] / c[-6] - 1, "mom20": c[-1] / c[-21] - 1,
                "liq": math.log1p(float((c[-20:] * v[-20:]).mean())), "net_dir": sum(e.direction for e in evs if e)}
         for k in KINDS:
-            row[f"k_{k}"] = sum(1 for e in evs if e and e.kind == k)
+            row[f"k_{k}"] = sum(1 for e in evs if e and kind_bucket(e.kind) == k)
         X = pd.DataFrame([row])
         out = []
         for tgt in ("ar1", "ar3"):
@@ -159,10 +164,10 @@ class EventTrader:
         for it in rows:
             ev = classify(it["title"])
             cur = self.store.execute(
-                "INSERT OR IGNORE INTO news_live (ticker, market, ts, title, url, source, kind, direction) "
-                "VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO news_live (ticker, market, ts, title, url, source, kind, direction, seen_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
                 (it["ticker"], m, it["ts"].isoformat(), it["title"][:300], it["url"], it["source"],
-                 ev.kind if ev else None, ev.direction if ev else 0))
+                 ev.kind if ev else None, ev.direction if ev else 0, datetime.utcnow().isoformat()))
             if cur.rowcount and not boot:
                 new.append({"ticker": it["ticker"], "market": m, "ts": it["ts"], "source": it["source"],
                             "kind": ev.kind if ev else "news", "direction": ev.direction if ev else 0,
@@ -178,7 +183,13 @@ class EventTrader:
             titles = self.store.query_df(
                 "SELECT title FROM news_live WHERE ticker=? AND ts >= ? ORDER BY ts DESC LIMIT 30",
                 (e["ticker"], (datetime.utcnow() - timedelta(hours=18)).isoformat()))["title"].tolist() or [e["headline"]]
-            pred = self.predict(m, e["ticker"], titles)
+            uniq, keys = [], set()
+            for x in titles:                       # one story copied by many sites counts once
+                k = re.sub(r"[^a-z0-9 ]", "", x.lower())[:60]
+                if k not in keys:
+                    keys.add(k)
+                    uniq.append(x)
+            pred = self.predict(m, e["ticker"], uniq)
             if pred is None:
                 return False, "news model has not passed its test yet (recording only)"
             self.store.execute("UPDATE news_live SET pred1=?, pred3=? WHERE ticker=? AND title=?",
@@ -238,6 +249,11 @@ class EventTrader:
         px = self._price(e["ticker"])
         if not px:
             self._log_line(m, f"SKIP {e['ticker']}: no live price")
+            return
+        ref = e.get("ref_px")
+        if ref and px > ref * (1 + float(mc.get("max_gap_from_signal", 0.05))):
+            self._log_line(m, f"CANCEL {e['ticker']}: opened {px / ref - 1:+.1%} above the price when we saw the news "
+                              f"(the move happened before we could buy)")
             return
         hist = self.prov.history([e["ticker"]], date.today() - timedelta(days=10))
         df = hist.get(e["ticker"])
@@ -323,6 +339,8 @@ class EventTrader:
                 if self._session_open(m) and self._minutes_to_close(m) > 30:
                     self.buy(m, e2)
                 else:
+                    e2["ref_px"] = self._price(e["ticker"])
+                    e2["detected"] = datetime.utcnow().isoformat()
                     queue.append(e2)
                     self._log_line(m, f"QUEUED for next open: {e['ticker']} — {e['kind']}: {e['headline'][:100]}")
             if self._session_open(m) and self._minutes_since_open(m) >= 10 and queue:

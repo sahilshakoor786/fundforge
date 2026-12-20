@@ -139,7 +139,12 @@ news:
     interval_minutes: 3
     max_age_minutes: 240
     block_days: 10
+    min_sources: 2
+    gap_limit: 0.08
+    severe_kinds:
+    - fraud_default
     kinds:
+    - fraud_default
     - mgmt_exit
     - legal_trouble
     - accident

@@ -55,19 +55,48 @@ RULES: list[tuple[str, int, float, re.Pattern]] = [
     ("downgrade", -1, 0.5, _rx(r"\b(downgrade[sd]?|price target (cut|lowered)|rating (downgraded|revised downward)|"
                                 r"outlook (revised to )?negative|placed on (credit )?watch negative)\b")),
     ("buyback", +1, 0.5, _rx(r"\b(buy[- ]?back|share repurchase|repurchase program|special dividend|bonus issue|stock split)\b")),
-    ("legal_trouble", -1, 0.6, _rx(r"\b(lawsuit|sued|probe|investigation|raid(ed|s)?|fraud|default(s|ed)? on|"
-                                    r"insolvency|bankruptcy|chapter 11|delist\w*|accounting irregular\w*|restate\w*)\b")),
-    ("mgmt_exit", -1, 0.4, _rx(r"\b(ceo|cfo|managing director|chairman|md)\b.{0,30}\b(resign\w*|steps? down|quits?|exit\w*|sacked|fired)\b")),
+    # damage to the business itself: the only news that justifies selling into a panic
+    ("fraud_default", -1, 0.9, _rx(r"\b(fraud|default(s|ed)? on|defaults? in|insolvency|bankruptcy|chapter 11|delist\w*|"
+                                    r"accounting irregular\w*|restate\w*|raid(ed|s)?|licen[cs]e (cancel|revok|suspend)\w*|"
+                                    r"banned by|ban on .{0,20}(company|firm|shares)|trading suspended|going concern)\b")),
+    ("legal_trouble", -1, 0.6, _rx(r"\b(lawsuit|sued|probe|investigation|subpoena|show[- ]cause|penalt(y|ies) of)\b")),
+    ("mgmt_exit", -1, 0.4, _rx(r"\b(ceo|cfo|managing director|chairman|md|founder|chief executive)\b.{0,30}\b(resign\w*|steps? down|"
+                                r"quits?|exit\w*|sacked|fired|ousted|removed)\b|"
+                                r"\b(resign\w*|steps? down|quits?)\b.{0,30}\b(as|from)\b.{0,25}\b(ceo|cfo|md|chairman|chief executive)\b|"
+                                r"\b(ousts?|fires|sacks|removes)\b.{0,30}\b(ceo|cfo|md|chairman|chief executive)\b")),
     ("accident", -1, 0.5, _rx(r"\b(recall\w*|fire (at|in|broke)|explosion|accident at|plant shutdown|halts? production|cyber ?attack)\b")),
     ("partnership", +1, 0.4, _rx(r"\b(partnership|partners with|collaborat\w*|tie[- ]up|mou\b|memorandum of understanding|"
                                   r"strategic alliance|joint venture|teams? up)\b")),
 ]
 
 
+PLANNED_EXIT = _rx(r"\b(retire\w*|planned|succession plan\w*|transition plan|next year|at the end of|by (the )?(year|fiscal)[- ]end|"
+                   r"term ends|will step down (in|at|after|on)|to step down (in|at|after|next)|after .{0,15}years|successor named)\b")
+SUDDEN_EXIT = _rx(r"\b(effective immediately|with immediate effect|abrupt\w*|oust\w*|sack\w*|fire[sd]?|removed|amid|scandal|probe)\b")
+# who reports it: company / exchange announcements count as confirmed on their own
+PRIMARY_SOURCES = _rx(r"(prnewswire|businesswire|globenewswire|accesswire|sec\.gov|bseindia|nseindia|hkexnews|"
+                      r"investor\.|ir\.|newsroom|press release)")
+
+
 def classify(text: str) -> Event | None:
     t = " ".join(str(text or "").split())
     if not t:
         return None
+    ev = _classify(t)
+    if ev and ev.kind == "mgmt_exit":
+        if PLANNED_EXIT.search(t) and not SUDDEN_EXIT.search(t):
+            return Event("mgmt_change_planned", 0, 0.1)      # orderly handover: not a shock
+        if SUDDEN_EXIT.search(t):
+            return Event("mgmt_exit", -1, 0.7)
+    return ev
+
+
+def kind_bucket(kind: str | None) -> str | None:
+    """Kinds as the news model counts them (keeps its inputs stable as rules evolve)."""
+    return {"fraud_default": "legal_trouble", "mgmt_change_planned": None}.get(kind, kind)
+
+
+def _classify(t: str) -> Event | None:
     # Business orders and contracts first: the most common price-moving filing in India.
     if ORDER_WORDS.search(t) and WIN_WORDS.search(t) and not NOT_BUSINESS_ORDER.search(t):
         if GOV_WORDS.search(t):

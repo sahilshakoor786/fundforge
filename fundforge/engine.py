@@ -157,20 +157,40 @@ class Engine:
         return total
 
     # ------------------------------------------------------------ news shocks
+    def _prev_close(self, m: str, t: str, today) -> float | None:
+        try:
+            h = self.pipe.provider.history([t], today - timedelta(days=12)).get(t)
+            if h is None or h.empty:
+                return None
+            h = h[h.index.date < today]
+            return float(h["close"].iloc[-1]) if len(h) else None
+        except Exception:
+            return None
+
     def job_shock(self) -> int:
         """Fast check (every few minutes) of the news about stocks we HOLD.
 
-        A severe bad event (CEO/MD exit, fraud/probe/default, accident, profit warning)
-        sells the whole position at once if its market is open, otherwise at the next
-        open, and blocks the stock from being bought again for `block_days`.
+        Rules (learned the hard way from NVIDIA, Nov 2026: selling at the gap-down open
+        sold at the day's low, and the stock bounced):
+          - the bad news must be confirmed: 2+ independent publishers, or one company /
+            exchange announcement (protects against fake or copied headlines)
+          - news that damages the business itself (fraud, default, bankruptcy, licence
+            cancelled...) -> sell at once, whatever the price has done
+          - other shocks (CEO exit, probe, accident, profit warning) -> sell only if the
+            price has NOT already fallen more than `gap_limit`; if it has, the panic is
+            mostly priced in and selling into it tends to sell near the low, so we hold
+          - planned CEO handovers are not shocks; sold stocks are not re-bought for `block_days`
         """
         from .data.universe import get_universe
-        from .events.classify import classify
+        from .events.classify import PRIMARY_SOURCES, classify
 
         sc = self.cfg.get("news.shock_watch", {}) or {}
-        kinds = set(sc.get("kinds", ["mgmt_exit", "legal_trouble", "accident", "results_bad"]))
+        kinds = set(sc.get("kinds", ["fraud_default", "mgmt_exit", "legal_trouble", "accident", "results_bad"]))
+        severe = set(sc.get("severe_kinds", ["fraud_default"]))
         max_age = float(sc.get("max_age_minutes", 240))
         block_days = int(sc.get("block_days", 10))
+        min_sources = int(sc.get("min_sources", 2))
+        gap_limit = float(sc.get("gap_limit", 0.08))
         now = datetime.now(timezone.utc)
         sold = 0
         for m, mk in self.markets.items():
@@ -181,7 +201,7 @@ class Engine:
             queue = self.store.kv_get(f"shock_queue:{m}", {}) or {}
             if held:
                 names = get_universe(self.cfg.market(m)["universe"])
-                seen = set(self.store.kv_get(f"shock_seen:{m}", []) or [])
+                acted = set(self.store.kv_get(f"shock_acted:{m}", []) or [])
                 for t in held:
                     if t in queue or self._stop:
                         continue
@@ -190,19 +210,28 @@ class Engine:
                     except Exception as e:
                         log.warning("shock news fetch failed for %s: %s", t, e)
                         continue
-                    for it in sorted(items, key=lambda x: x["published"], reverse=True):
-                        if it["url"] in seen:
-                            continue
-                        seen.add(it["url"])
+                    by_kind: dict[str, list[dict]] = {}
+                    for it in items:
                         if (now - it["published"]).total_seconds() / 60 > max_age:
                             continue
                         ev = classify(it["title"])
                         if ev and ev.direction < 0 and ev.kind in kinds:
-                            queue[t] = {"kind": ev.kind, "title": it["title"][:200], "at": now.isoformat()}
-                            self.store.alert("WARN", f"news shock {t}: {ev.kind}: {it['title'][:150]}", m)
-                            log.warning("news shock %s %s: %s", m, t, it["title"][:150])
-                            break
-                self.store.kv_set(f"shock_seen:{m}", sorted(seen)[-3000:])
+                            by_kind.setdefault(ev.kind, []).append(it)
+                    for kind, its in sorted(by_kind.items(), key=lambda kv: kv[0] not in severe):
+                        pubs = {str(i.get("source", "")).lower() for i in its}
+                        primary = any(PRIMARY_SOURCES.search(f"{i.get('source', '')} {i.get('url', '')}") for i in its)
+                        key = f"{t}|{kind}|{now:%Y-%m-%d}"
+                        if key in acted or (len(pubs) < min_sources and not primary):
+                            continue
+                        first = min(its, key=lambda i: i["published"])
+                        queue[t] = {"kind": kind, "severe": kind in severe, "title": first["title"][:200],
+                                    "published": first["published"].isoformat(), "detected": now.isoformat(),
+                                    "sources": len(pubs), "key": key}
+                        acted.add(key)
+                        self.store.alert("WARN", f"news shock {t}: {kind} ({len(pubs)} sources): {first['title'][:150]}", m)
+                        log.warning("news shock %s %s %s: %s", m, t, kind, first["title"][:150])
+                        break
+                self.store.kv_set(f"shock_acted:{m}", sorted(acted)[-2000:])
             local = now.astimezone(mk.tz)
             today = local.date()
             is_open = (mk.is_trading_day(today) and mk.local_dt(today, mk.open) <= local
@@ -221,20 +250,32 @@ class Engine:
                             px = None
                     if not px:
                         continue
+                    prev = self._prev_close(m, t, today)
+                    move = (px / prev - 1) if prev else 0.0
+                    if not info.get("severe") and move <= -gap_limit:
+                        queue.pop(t, None)
+                        msg = (f"⚡ News shock on {t} ({info['kind']}), but it is already {move:+.1%} today: "
+                               f"holding instead of selling into the panic. {info['title'][:100]}")
+                        self.store.alert("INFO", msg, m)
+                        self.notifier.send(msg)
+                        continue
                     cid = f"FF-{m}-{today.isoformat()}-{t}-SHOCK"
                     if self.store.order_exists(cid):
                         queue.pop(t, None)
                         continue
                     res = b.place(t, "SELL", q, px, cid)
-                    self.store.record_order(m, t, "SELL", q, res.avg_price or px, res.status,
-                                            f"news shock: {info['kind']}: {info['title'][:150]}",
-                                            self.mode, res.broker_id, cid)
+                    self.store.record_order(
+                        m, t, "SELL", q, res.avg_price or px, res.status,
+                        f"news shock: {info['kind']} ({info.get('sources')} sources, published {info.get('published', '')[:16]}, "
+                        f"seen {info.get('detected', '')[:16]}, move {move:+.1%}): {info['title'][:120]}",
+                        self.mode, res.broker_id, cid)
                     if res.ok:
                         sold += 1
                         queue.pop(t, None)
                         self.store.kv_set(f"shock_block:{m}:{t}",
                                           (today + timedelta(days=block_days)).isoformat())
-                        self.notifier.send(f"⚡ News shock — sold {q:g} {t} @ ~{px:,.2f}: {info['title'][:120]}")
+                        self.notifier.send(f"⚡ News shock — sold {q:g} {t} @ ~{px:,.2f} ({move:+.1%} today): "
+                                           f"{info['title'][:120]}")
             self.store.kv_set(f"shock_queue:{m}", queue)
         self.store.kv_set("last_shock", now.isoformat())
         return sold

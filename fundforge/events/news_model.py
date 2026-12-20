@@ -29,7 +29,7 @@ import pandas as pd
 import requests
 
 from ..data.universe import UNIVERSES
-from .classify import classify
+from .classify import classify, kind_bucket
 from .study import BENCH, COST_ROUND_TRIP, entry_index
 
 log = logging.getLogger(__name__)
@@ -167,7 +167,7 @@ def build_dataset(news: pd.DataFrame, prices: dict[str, pd.DataFrame]) -> pd.Dat
                    "ar1": (c[i] / o[i] - 1) - (bc[i] / bo[i] - 1),
                    "ar3": (c[i + 2] / o[i] - 1) - (bc[i + 2] / bo[i] - 1)}
             for k in KINDS:
-                row[f"k_{k}"] = sum(1 for ev in evs if ev and ev.kind == k)
+                row[f"k_{k}"] = sum(1 for ev in evs if ev and kind_bucket(ev.kind) == k)
             row["net_dir"] = sum(ev.direction for ev in evs if ev)
             recs.append(row)
     return pd.DataFrame(recs).sort_values("date").reset_index(drop=True) if recs else pd.DataFrame()
