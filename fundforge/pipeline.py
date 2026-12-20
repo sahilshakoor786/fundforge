@@ -111,7 +111,7 @@ class Pipeline:
         feats["news_sentiment"] = news["sentiment"]
         feats["news_count"] = np.log1p(news["news_count"])
         X = stack_features(feats, rank=True)
-        horizon = int(self.cfg.get("strategy.horizon_days", 5))
+        horizon = int(strategy_cfg(self.cfg, market).get("horizon_days", 5))
         y_rank, y_ex = make_labels(panel["close"], horizon)
         manip, comps = manipulation_scores(panel, news, market)
         expo, label = regime_exposure(bench, self.cfg.get("strategy.regime", {}) or {})
@@ -136,6 +136,17 @@ def _drop_unfinished_bar(panel: dict, bench: pd.Series, mc: dict) -> tuple[dict,
         panel = {k: v.iloc[:-1] for k, v in panel.items()}
         bench = bench.iloc[:-1]
     return panel, bench
+
+
+def strategy_cfg(cfg: Config, market: str) -> dict:
+    """Strategy settings for one market: `strategy` with `markets.<M>.strategy` laid over it
+    (model settings are merged key by key), so each market can use the model that tested best."""
+    import copy
+    s = copy.deepcopy(cfg.get("strategy", {}) or {})
+    ov = (cfg.get(f"markets.{market}", {}) or {}).get("strategy") or {}
+    for k, v in ov.items():
+        s[k] = {**s[k], **v} if isinstance(v, dict) and isinstance(s.get(k), dict) else v
+    return s
 
 
 def market_param(cfg: Config, market: str, key: str, section: str, default):

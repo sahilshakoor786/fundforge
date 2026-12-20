@@ -109,7 +109,8 @@ class Engine:
         return self.cfg.resolve(f"data/models/{m}.pkl")
 
     def get_model(self, m: str, state: MarketState, force: bool = False) -> CrossSectionalRanker:
-        s = self.cfg.get("strategy", {})
+        from .pipeline import strategy_cfg
+        s = strategy_cfg(self.cfg, m)
         horizon = int(s.get("horizon_days", 20))
         every = int(s.get("model", {}).get("retrain_every_days", 20))
         path = self.model_path(m)
@@ -118,7 +119,8 @@ class Engine:
             mdl = CrossSectionalRanker.load(path)
             if mdl.trained_until is not None:
                 age = len(state.dates[(state.dates > mdl.trained_until) & (state.dates <= last)]) - horizon
-                if age < every and mdl.features == list(state.X.columns):
+                if age < every and mdl.features == list(state.X.columns) and mdl.horizon == horizon \
+                        and mdl.cfg == s.get("model", {}):
                     return mdl
         mdl = CrossSectionalRanker(s.get("model", {}), horizon)
         if not mdl.fit_asof(state.X, state.y_rank, last):

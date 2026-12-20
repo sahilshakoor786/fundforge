@@ -75,6 +75,10 @@ fi
 if ! grep -q "ab-test v1" reports/ab_test.txt 2>/dev/null && ! pgrep -f "[r]un_ab.sh" >/dev/null; then
   nohup bash deploy/run_ab.sh >/dev/null 2>&1 &
 fi
+# Model lab: which version of the stock-ranking model tests best (runs once, low priority).
+if ! grep -q "model-lab v1" reports/model_lab.txt 2>/dev/null && ! pgrep -f "[m] fundforge -c config/paper_3day.yaml model-lab" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG model-lab > reports/model_lab_log.txt 2>&1 &
+fi
 # Research (source check, news-event study, news-reaction model): restart only when its version changes.
 RV=$(cat deploy/research_version 2>/dev/null)
 if [ ! -f /opt/fundforge/.research_version ] && pgrep -f "[r]un_research.sh" >/dev/null; then

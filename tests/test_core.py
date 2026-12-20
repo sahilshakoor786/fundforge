@@ -392,3 +392,54 @@ def test_day_only_google_news_never_trades_before_the_news_existed():
     assert ds.loc[("AAA", "AAA wins contract"), "date"] == idx[41]
     # India: day d ends 12:30/13:30 IST on d+1, after the open -> first trade on d+2
     assert ds.loc[("BBB.NS", "BBB wins order"), "date"] == idx[42]
+
+
+def test_panic_dip_buyer_buys_a_crash_but_not_a_fraud(tmp_path, monkeypatch):
+    from datetime import time as dtime
+    from fundforge.events.live import EventTrader
+    cfg = Config.load("config/paper_3day.yaml", overrides={
+        "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
+        "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
+        "events": {"db_path": str(tmp_path / "ev.db")}})
+    tr = EventTrader(cfg)
+    idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=30)
+    flat = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 5e6}, index=idx)
+    crash = flat.copy()
+    crash.loc[idx[-5]:, ["open", "close"]] = 78.0          # -22% over the last finished days
+    crash.loc[idx[-1], ["open", "close"]] = 79.0            # today's bar (not finished) is ignored
+    hist = {"TCS.NS": crash, "INFY.NS": crash.copy()}
+    monkeypatch.setattr(tr.prov, "history", lambda ts, start, end=None: {t: hist.get(t, flat) for t in ts})
+    monkeypatch.setattr(tr.prov, "latest_prices", lambda ts: {t: 79.0 if t in hist else 100.0 for t in ts})
+    mk = tr.markets["NSE"]
+    mk.open, mk.close = dtime(0, 0), dtime(23, 59)
+    monkeypatch.setattr(mk, "is_trading_day", lambda d: True)
+    tr.store.execute("INSERT INTO news_live (ticker, market, ts, title, url, source, kind, direction) VALUES "
+                     "('INFY.NS','NSE',?, 'Infosys accounting fraud probe','x','et','fraud_default',-1)",
+                     (pd.Timestamp.utcnow().isoformat(),))
+    tr.dip_step("NSE")
+    pos = tr.brokers["NSE"].positions()
+    assert "TCS.NS" in pos and "INFY.NS" not in pos
+    assert tr._kv("held:NSE")["TCS.NS"]["hold"] == 5
+    tr.dip_step("NSE")                                        # once a day only
+    assert len(tr.brokers["NSE"].positions()) == 1
+
+
+def test_each_market_can_have_its_own_model_settings():
+    from fundforge.pipeline import strategy_cfg
+    cfg = Config.load("config/paper_3day.yaml")
+    cfg.set("markets.HK.strategy", {"horizon_days": 5, "model": {"num_leaves": 7}})
+    hk, nse = strategy_cfg(cfg, "HK"), strategy_cfg(cfg, "NSE")
+    assert hk["horizon_days"] == 5 and hk["model"]["num_leaves"] == 7
+    assert hk["model"]["n_estimators"] == nse["model"]["n_estimators"]      # the rest is kept
+    assert nse["horizon_days"] == cfg.get("strategy.horizon_days") and nse["model"]["num_leaves"] == 15
+
+
+def test_model_lab_rule_needs_a_clear_win():
+    from fundforge.backtest.model_lab import winners
+    base = {"market": "US", "variant": "current", "dsr": 0.30, "ic": 0.010, "maxdd": -0.20}
+    rows = [base, dict(base, variant="a", dsr=0.38, ic=0.02),            # not 0.10 better
+            dict(base, variant="b", dsr=0.45, ic=0.005),                   # IC worse
+            dict(base, variant="c", dsr=0.50, ic=0.02, maxdd=-0.30),       # falls 10 points deeper
+            dict(base, variant="d", dsr=0.45, ic=0.02, maxdd=-0.22)]
+    assert winners(rows) == {"US": "d"}
+    assert winners(rows[:3]) == {"US": "current"}

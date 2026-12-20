@@ -165,12 +165,22 @@ events:
   enabled: true
   db_path: data/events_paper.db
   poll_minutes: 10
-  trade_without_model_pass: false
+  # 21-23 Dec paper run: Sahil OK'd taking risk with pretend money, so the news trader also
+  # trades an UNPROVEN model (only its top 20% calls, above costs) to build a live record.
+  trade_without_model_pass: true
+  # Panic-dip buyer (dip study: after a 15%+ drop vs the index in 5 days, big names bounced
+  # back on average over the next 5 days; US t 2.1, HK t 3.3). Skips drops with fraud/default news.
+  dip:
+    enabled: true
+    drop: 0.15
+    hold_days: 5
+    max_positions: 2
   markets:
     NSE:
       capital: 10000
       use_news_model: true
       min_pred3: 0.01
+      min_pred3_unproven: 0.006
       min_adv: 1.0
       max_positions: 4
       position_pct: 0.25
@@ -182,6 +192,7 @@ events:
       capital: 200
       use_news_model: true
       min_pred3: 0.01
+      min_pred3_unproven: 0.003
       min_adv: 5
       max_positions: 4
       position_pct: 0.25
@@ -194,6 +205,7 @@ events:
       capital: 10000
       use_news_model: true
       min_pred3: 0.01
+      min_pred3_unproven: 0.006
       min_adv: 20
       max_positions: 3
       position_pct: 0.33

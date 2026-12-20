@@ -195,9 +195,19 @@ class EventTrader:
             self.store.execute("UPDATE news_live SET pred1=?, pred3=? WHERE ticker=? AND title=?",
                                (pred[0], pred[1], e["ticker"], e["headline"]))
             need = float(mc.get("min_pred3", 0.01))
+            tag = "model"
+            if not (self._model or {}).get("pass"):
+                # unproven model (pretend money only): trade just its strongest calls -
+                # top 20% of its recent forecasts and above the round-trip cost
+                need = float(mc.get("min_pred3_unproven", 0.004))
+                recent = self.store.query_df("SELECT pred3 FROM news_live WHERE pred3 IS NOT NULL "
+                                             "AND market=? ORDER BY rowid DESC LIMIT 300", (m,))["pred3"]
+                if len(recent) >= 30:
+                    need = max(need, float(recent.quantile(0.8)))
+                tag = "unproven model"
             if pred[1] < need:
-                return False, f"model expects only {pred[1]:+.2%} over 3 days"
-            e["headline"] = f"[model +{pred[1]:.1%}/3d] " + e["headline"]
+                return False, f"{tag} expects only {pred[1]:+.2%} over 3 days (needs {need:+.2%})"
+            e["headline"] = f"[{tag} +{pred[1]:.1%}/3d] " + e["headline"]
         else:
             kinds = mc.get("kinds") or []
             if e["direction"] <= 0:
@@ -280,7 +290,7 @@ class EventTrader:
         if r.ok:
             held = self._kv(f"held:{m}", {})
             held[e["ticker"]] = {"entry": date.today().isoformat(), "kind": e["kind"], "px": r.avg_price,
-                                 "headline": e["headline"][:200]}
+                                 "headline": e["headline"][:200], "hold": int(e.get("hold") or 0)}
             self.store.kv_set(f"held:{m}", held)
         self._log_line(m, f"BUY {qty:g} {e['ticker']} @ {px:,.2f} [{r.status}] — {e['kind']}: {e['headline'][:120]}")
 
@@ -297,7 +307,8 @@ class EventTrader:
             entry = date.fromisoformat(info["entry"])
             days = pd.bdate_range(entry, mk.now().date())
             ntrade = sum(1 for d in days if mk.is_trading_day(d.date()))  # includes entry day
-            if ntrade < hold or t not in pos:
+            h = int(info.get("hold") or hold)
+            if ntrade < h or t not in pos:
                 if t not in pos:
                     held.pop(t, None)
                 continue
@@ -309,9 +320,9 @@ class EventTrader:
                 continue
             r = br.place(t, "SELL", pos[t], px, cid)
             self.store.record_order(f"{m}_EV", t, "SELL", pos[t], r.avg_price or px, r.status,
-                                    f"exit after {hold} days", "paper", cid)
+                                    f"exit after {h} days ({info.get('kind', '')})", "paper", cid)
             pnl = (r.avg_price or px) / float(info.get("px") or px) - 1
-            self._log_line(m, f"SELL {pos[t]:g} {t} @ {px:,.2f} [{r.status}] after {hold} days, {pnl:+.1%}")
+            self._log_line(m, f"SELL {pos[t]:g} {t} @ {px:,.2f} [{r.status}] after {h} days, {pnl:+.1%} ({info.get('kind', '')})")
             if r.ok:
                 held.pop(t, None)
         self.store.kv_set(f"held:{m}", held)
@@ -322,6 +333,69 @@ class EventTrader:
         eq = br.cash() + sum(q * (self._price(t) or 0) for t, q in pos.items())
         self.store.record_equity(f"{m}_EV", eq, br.cash(), None, "paper")
         self._log_line(m, f"EOD equity {eq:,.2f} (cash {br.cash():,.2f}, {len(pos)} positions: {', '.join(pos) or 'none'})")
+
+    # ------------------------------------------------------------ panic dips
+    DIP_BENCH = {"US": "SPY", "NSE": "^NSEI", "HK": "^HSI"}
+
+    def dip_candidates(self, m: str, today: date) -> list[dict]:
+        """Followed companies that fell `drop`+ vs their index over the last 5 finished days
+        (the dip study: on average they bounced back over the next 5 days), unless the
+        drop came with fraud/default news (those can keep falling)."""
+        from ..data.universe import UNIVERSES
+        from .news_model import MARKET_UNIVERSE
+        dc = self.ec.get("dip") or {}
+        drop = float(dc.get("drop", 0.15))
+        excl = set(self.cfg.get("risk.exclusions", []) or [])
+        tick = [t for t in UNIVERSES[MARKET_UNIVERSE[m]] if t not in excl]
+        bench = self.DIP_BENCH[m]
+        hist = self.prov.history(tick + [bench], today - timedelta(days=30))
+        bx = hist.get(bench)
+        if bx is None or len(bx) < 8:
+            return []
+        bx = bx[bx.index.date < today]
+        out = []
+        for t in tick:
+            df = hist.get(t)
+            if df is None or len(df) < 8:
+                continue
+            df = df[df.index.date < today]                 # finished days only
+            if len(df) < 7:
+                continue
+            c = df["close"]
+            b = bx["close"].reindex(df.index).ffill()
+            rel = (c.iloc[-1] / c.iloc[-6]) / (b.iloc[-1] / b.iloc[-6]) - 1
+            if rel > -drop:
+                continue
+            bad = self.store.query_df("SELECT COUNT(*) AS n FROM news_live WHERE ticker=? AND kind='fraud_default' "
+                                      "AND ts >= ?", (t, (datetime.utcnow() - timedelta(days=7)).isoformat()))
+            if len(bad) and int(bad["n"].iloc[0]) > 0:
+                self._log_line(m, f"DIP SKIP {t}: fell {rel:.0%} with fraud/default news")
+                continue
+            out.append({"ticker": t, "kind": "panic_dip", "direction": 1, "hold": int(dc.get("hold_days", 5)),
+                        "headline": f"fell {rel:.0%} vs the index in 5 days (panic-dip buy, hold {int(dc.get('hold_days', 5))} days)",
+                        "rel": rel})
+        return sorted(out, key=lambda e: e["rel"])
+
+    def dip_step(self, m: str) -> None:
+        dc = self.ec.get("dip") or {}
+        mk = self.markets[m]
+        day = mk.now().date()
+        if not dc.get("enabled") or self._kv(f"dip_done:{m}") == day.isoformat():
+            return
+        self.store.kv_set(f"dip_done:{m}", day.isoformat())
+        held = self._kv(f"held:{m}", {})
+        n_dip = sum(1 for v in held.values() if v.get("kind") == "panic_dip")
+        cands = self.dip_candidates(m, day)
+        self._log_line(m, f"DIP scan: {len(cands)} panic drops today" +
+                       (": " + ", ".join(f"{e['ticker']} {e['rel']:.0%}" for e in cands[:5]) if cands else ""))
+        for e in cands:
+            if n_dip >= int(dc.get("max_positions", 2)):
+                break
+            if e["ticker"] in held:
+                continue
+            self.buy(m, {k: v for k, v in e.items() if k != "rel"})
+            if e["ticker"] in self._kv(f"held:{m}", {}):
+                n_dip += 1
 
     # ------------------------------------------------------------ loop
     def step(self) -> None:
@@ -343,6 +417,11 @@ class EventTrader:
                     e2["detected"] = datetime.utcnow().isoformat()
                     queue.append(e2)
                     self._log_line(m, f"QUEUED for next open: {e['ticker']} — {e['kind']}: {e['headline'][:100]}")
+            if self._session_open(m) and self._minutes_since_open(m) >= 10 and self._minutes_to_close(m) > 30:
+                try:
+                    self.dip_step(m)
+                except Exception:
+                    log.exception("dip scan failed (%s)", m)
             if self._session_open(m) and self._minutes_since_open(m) >= 10 and queue:
                 for e in queue:
                     self.buy(m, e)

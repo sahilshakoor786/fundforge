@@ -42,8 +42,9 @@ class BacktestResult:
 
 def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None,
                  n_trials: int = 1, kill_cooloff_days: int = 20, progress: bool = False) -> BacktestResult:
+    from ..pipeline import strategy_cfg
     mc = cfg.market(state.market)
-    s = cfg.get("strategy", {})
+    s = strategy_cfg(cfg, state.market)
     risk = cfg.get("risk", {})
     horizon = int(s.get("horizon_days", 5))
     if preds is None:
