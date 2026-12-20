@@ -41,6 +41,10 @@ systemctl restart fundforge-events
 # copy the event trader's log lines into the status page
 grep -q "events_log" /usr/local/bin/fundforge-snapshot || \
   sed -i 's#^chown fundforge:fundforge reports/\*.txt#journalctl -u fundforge-events -n 200 --no-pager > reports/events_log.txt 2>/dev/null\nchown fundforge:fundforge reports/*.txt#' /usr/local/bin/fundforge-snapshot
+# Quick one-off: panic-dip study (uses cached prices, about a minute).
+if ! grep -q "dip-study v1" reports/dip_study.txt 2>/dev/null; then
+  sudo -u fundforge nohup .venv/bin/python -m fundforge -c config/paper_3day.yaml dip-study > reports/dip_study_log.txt 2>&1 &
+fi
 # Research (source check, news-event study, news-reaction model): restart only when its version changes.
 RV=$(cat deploy/research_version 2>/dev/null)
 if [ ! -f /opt/fundforge/.research_version ] && pgrep -f "[r]un_research.sh" >/dev/null; then

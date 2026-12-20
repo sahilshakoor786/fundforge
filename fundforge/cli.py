@@ -176,6 +176,8 @@ def main(argv=None) -> None:
     p.add_argument("--sources", default="bse,sec,dod"); p.add_argument("--refresh", action="store_true")
     p.add_argument("--out", default="reports/event_study.txt")
     sub.add_parser("event-run", help="paper-trade news events (separate service)")
+    p = sub.add_parser("dip-study", help="does buying right after a panic drop pay? (needs internet)")
+    p.add_argument("--out", default="reports/dip_study.txt")
     p = sub.add_parser("source-check", help="which news/opinion sources answer from this machine")
     p.add_argument("--out", default="reports/source_check.txt")
     p = sub.add_parser("news-model", help="learn how prices reacted to headlines, test on unseen days")
@@ -192,6 +194,9 @@ def main(argv=None) -> None:
         return cmd_backtest(cfg, args)
     if args.cmd == "status":
         return cmd_status(cfg, args)
+    if args.cmd == "dip-study":
+        from .events.dip_study import cmd_dip_study
+        return cmd_dip_study(cfg, args)
     if args.cmd == "source-check":
         from .events.source_check import cmd_source_check
         return cmd_source_check(cfg, args)
