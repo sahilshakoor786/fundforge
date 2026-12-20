@@ -128,9 +128,12 @@ class RiskManager:
         max_orders = int(self.c.get("max_orders_per_day", 30))
         used = self.store.orders_today(market, day)
         sanity = self.c.get("price_sanity_pct", 0.06)
-        max_ord_val = self.c.get("max_order_value_pct", 0.20) * equity
-        max_pos_val = (max_position_pct if max_position_pct is not None
-                       else self.c.get("max_position_pct", 0.15)) * equity
+        pos_pct = (max_position_pct if max_position_pct is not None
+                   else self.c.get("max_position_pct", 0.15))
+        max_pos_val = pos_pct * equity
+        # A single order may always be as large as one full position: with few
+        # positions (small accounts) the position cap is above the order cap.
+        max_ord_val = max(self.c.get("max_order_value_pct", 0.20), pos_pct) * equity
         min_cash = (1 - self.c.get("max_gross_exposure", 0.95)) * equity
         cost = cost_bps / 1e4
         avail = cash
@@ -170,8 +173,13 @@ class RiskManager:
                 continue
             val = o.qty * o.ref_price
             if val > max_ord_val:
-                dec.rejected.append((o, f"order value {val:,.0f} exceeds limit {max_ord_val:,.0f}"))
-                continue
+                q = _fit(max_ord_val, o.ref_price)
+                if q <= 0:
+                    dec.rejected.append((o, f"order value {val:,.0f} exceeds limit {max_ord_val:,.0f}"))
+                    continue
+                o.qty = q
+                o.reason += " (clipped to order limit)"
+                val = o.qty * o.ref_price
             cur_val = positions.get(o.ticker, 0.0) * o.ref_price
             room = max_pos_val * 1.02 - cur_val
             if val > room:

@@ -160,6 +160,21 @@ def test_risk_position_and_cash_limits(store):
     assert not d2.approved  # 5% cash buffer leaves no room
 
 
+def test_small_account_order_up_to_position_cap(store):
+    # Rs 10,000 sleeve, 5 positions at 25% each: a Rs 2,446 buy is above the 20%
+    # order cap but within the 25% position cap, so it must go through.
+    rm = RiskManager(RISK, store)
+    d = rm.check_orders("NSE", [PlannedOrder("A.NS", "BUY", 18, 135.9)], equity=10000, cash=10000,
+                        positions={}, last_close={"A.NS": 135.9}, data_age_days=1, day="2026-01-05",
+                        max_position_pct=0.25)
+    assert d.approved and d.approved[0].qty == 18
+    # An order bigger than one position is clipped, not dropped.
+    d2 = rm.check_orders("NSE", [PlannedOrder("B.NS", "BUY", 40, 100)], equity=10000, cash=10000,
+                         positions={}, last_close={"B.NS": 100}, data_age_days=1, day="2026-01-05",
+                         max_position_pct=0.25)
+    assert d2.approved and d2.approved[0].qty * 100 <= 2500
+
+
 def test_kill_switch_and_daily_halt(store):
     rm = RiskManager(RISK, store)
     rm.update_equity("NSE", 100000, "2026-01-05")         # daily job after each close
