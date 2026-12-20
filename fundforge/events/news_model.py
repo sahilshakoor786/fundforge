@@ -157,7 +157,7 @@ def collect(cfg, months: int = 3, path: Path | None = None, pause: float = 4.0) 
             log.info("news history %s %s: %d headlines (%d months)", m, ticker, len(rows), months)
     frames = [pd.read_csv(path)] if path.exists() else []
     if part.exists():
-        frames.append(pd.read_csv(part))
+        frames.append(pd.read_csv(part, on_bad_lines="skip"))
     extra: list[dict] = []
     try:   # headlines the bot stored itself
         from ..storage import Store
@@ -222,7 +222,7 @@ def build_dataset(news: pd.DataFrame, prices: dict[str, pd.DataFrame]) -> pd.Dat
                 continue
             titles = h["title"].astype(str).tolist()
             evs = [classify(x) for x in titles]
-            row = {"market": m, "ticker": t, "date": idx[i], "text": " || ".join(titles[:30]),
+            row = {"market": m, "ticker": t, "date": idx[i], "text": " || ".join(titles[:20]),
                    "n": len(titles), "buzz": len(titles) / max(float(base_buzz.get(e, 1.0)), 1.0),
                    "gap": (o[i] / c[i - 1] - 1) - (bo[i] / bc[i - 1] - 1),
                    "mom5": c[i - 1] / c[i - 6] - 1, "mom20": c[i - 1] / c[i - 21] - 1,
@@ -246,7 +246,7 @@ def _features(df: pd.DataFrame, fit_scaler=None):
     from sklearn.preprocessing import StandardScaler
 
     hv = HashingVectorizer(n_features=2 ** 17, ngram_range=(1, 2), alternate_sign=False, norm="l2",
-                           stop_words="english")
+                           stop_words="english", dtype=np.float32)
     Xt = hv.transform(df["text"].str.lower())
     D = df[DENSE].astype(float).replace([np.inf, -np.inf], 0).fillna(0)
     D["buzz"] = np.log1p(D["buzz"].clip(0, 50))
@@ -274,10 +274,10 @@ def train_eval(ds: pd.DataFrame, test_frac: float = 0.3) -> tuple[dict, object]:
         return out, None
     res = {}
     models = {}
+    Xtr, scaler = _features(tr)          # built once: 5 years of text is big for a 1 GB server
+    Xte, _ = _features(te, scaler)
     for target in ("ar1", "ar3"):
         y = tr[target].clip(-0.1, 0.1).values
-        Xtr, scaler = _features(tr)
-        Xte, _ = _features(te, scaler)
         mdl = Ridge(alpha=3.0, solver="sag", max_iter=2000, random_state=0).fit(Xtr, y)
         p = mdl.predict(Xte)
         ic = spearmanr(p, te[target]).correlation
