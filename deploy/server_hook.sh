@@ -16,10 +16,43 @@ if ! grep -q "mean daily IC" reports/backtest_output.txt 2>/dev/null || ! grep -
     sudo -u fundforge nohup $PY -m fundforge -c $CFG backtest > reports/backtest_output.txt 2>&1 &
   fi
 fi
-# Research (source check, news-event study, news-reaction model): restart with the new code.
-pkill -f "while pgrep -f 'fundforge" 2>/dev/null
-pkill -f "[r]un_event_study.sh" 2>/dev/null
-pkill -f "[r]un_research.sh" 2>/dev/null
-pkill -f "[m] fundforge -c config/paper_3day.yaml event-study" 2>/dev/null
-pkill -f "[m] fundforge -c config/paper_3day.yaml news-model" 2>/dev/null
-nohup bash deploy/run_research.sh >/dev/null 2>&1 &
+# Event trader (paper): its own service, separate from the main engine.
+cat > /etc/systemd/system/fundforge-events.service <<UNIT
+[Unit]
+Description=FundForge news-event trader (paper)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=fundforge
+WorkingDirectory=/opt/fundforge/app
+ExecStart=/opt/fundforge/app/.venv/bin/python -m fundforge -c config/paper_3day.yaml event-run
+Restart=always
+RestartSec=60
+Environment=PYTHONUNBUFFERED=1
+[Install]
+WantedBy=multi-user.target
+UNIT
+grep -q "fundforge-events" /usr/local/bin/fundforge-update || \
+  sed -i 's/  systemctl restart fundforge$/  systemctl restart fundforge fundforge-events/' /usr/local/bin/fundforge-update
+systemctl daemon-reload
+systemctl enable fundforge-events >/dev/null 2>&1
+systemctl restart fundforge-events
+# copy the event trader's log lines into the status page
+grep -q "events_log" /usr/local/bin/fundforge-snapshot || \
+  sed -i 's#^chown fundforge:fundforge reports/\*.txt#journalctl -u fundforge-events -n 200 --no-pager > reports/events_log.txt 2>/dev/null\nchown fundforge:fundforge reports/*.txt#' /usr/local/bin/fundforge-snapshot
+# Research (source check, news-event study, news-reaction model): restart only when its version changes.
+RV=$(cat deploy/research_version 2>/dev/null)
+if [ ! -f /opt/fundforge/.research_version ] && pgrep -f "[r]un_research.sh" >/dev/null; then
+  echo "$RV" > /opt/fundforge/.research_version      # first time: keep the run already in progress
+fi
+if [ "$RV" != "$(cat /opt/fundforge/.research_version 2>/dev/null)" ]; then
+  pkill -f "[r]un_event_study.sh" 2>/dev/null
+  pkill -f "[r]un_research.sh" 2>/dev/null
+  pkill -f "[m] fundforge -c config/paper_3day.yaml event-study" 2>/dev/null
+  pkill -f "[m] fundforge -c config/paper_3day.yaml news-model" 2>/dev/null
+  echo "$RV" > /opt/fundforge/.research_version
+  nohup bash deploy/run_research.sh >/dev/null 2>&1 &
+elif ! pgrep -f "[r]un_research.sh" >/dev/null; then
+  nohup bash deploy/run_research.sh >/dev/null 2>&1 &
+fi

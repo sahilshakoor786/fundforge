@@ -156,3 +156,43 @@ live_gate:
 alerts:
   telegram: false
   daily_summary: true
+events:
+  enabled: true
+  db_path: data/events_paper.db
+  poll_minutes: 10
+  trade_without_model_pass: false
+  markets:
+    NSE:
+      capital: 10000
+      use_news_model: true
+      min_pred3: 0.01
+      min_adv: 1.0
+      max_positions: 4
+      position_pct: 0.25
+      hold_days: 3
+      max_up_today: 0.08
+      cost_bps_per_side: 15
+      slippage_bps: 10
+    US:
+      capital: 200
+      use_news_model: true
+      min_pred3: 0.01
+      min_adv: 5
+      max_positions: 4
+      position_pct: 0.25
+      hold_days: 3
+      max_up_today: 0.08
+      fractional: true
+      cost_bps_per_side: 5
+      slippage_bps: 5
+    HK:
+      capital: 10000
+      use_news_model: true
+      min_pred3: 0.01
+      min_adv: 20
+      max_positions: 3
+      position_pct: 0.33
+      hold_days: 3
+      max_up_today: 0.08
+      cost_bps_per_side: 20
+      slippage_bps: 10

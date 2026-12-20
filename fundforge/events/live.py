@@ -26,6 +26,7 @@ from ..execution.paper import PaperBroker
 from ..markets import Market
 from ..storage import Store
 from . import sources
+from .classify import classify
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,66 @@ class EventTrader:
                                           slippage_bps=float(mc.get("slippage_bps", 10)))
         self.reports = Path(cfg.resolve(cfg.get("report_path", "reports/x.html"))).parent / "daily"
         self.reports.mkdir(parents=True, exist_ok=True)
+        self.data_dir = Path(cfg.resolve(cfg.get("data.cache_dir", "data/cache"))).parent
+        self.store.execute("""CREATE TABLE IF NOT EXISTS news_live (ticker TEXT, market TEXT, ts TEXT, title TEXT,
+                              url TEXT, source TEXT, kind TEXT, direction INTEGER, pred1 REAL, pred3 REAL,
+                              PRIMARY KEY (ticker, url))""")
+        self._matcher = None
+        self._model = None
+        self._model_mtime = 0.0
+
+    def matcher(self):
+        if self._matcher is None:
+            from .live_news import NSEMatcher
+            self._matcher = NSEMatcher(self.data_dir / "nse_equity_list.csv")
+        return self._matcher
+
+    def model(self):
+        """The trained news model, reloaded when retrained; None unless it passed its test."""
+        p = self.data_dir / "models" / "news_model.joblib"
+        if not p.exists():
+            return None
+        if p.stat().st_mtime != self._model_mtime:
+            import joblib
+            try:
+                self._model = joblib.load(p)
+                self._model_mtime = p.stat().st_mtime
+            except Exception as e:
+                log.warning("news model load failed: %s", e)
+                self._model = None
+        if self._model and (self._model.get("pass") or self.ec.get("trade_without_model_pass", False)):
+            return self._model
+        return None
+
+    def predict(self, m: str, ticker: str, titles: list[str]) -> tuple[float, float] | None:
+        """Model forecast of return vs index over 1 and 3 days for buying now."""
+        mdl = self.model()
+        if not mdl:
+            return None
+        from .news_model import KINDS, _features
+        hist = self.prov.history([ticker], date.today() - timedelta(days=60))
+        df = hist.get(ticker)
+        if df is None or len(df) < 25:
+            return None
+        c, v = df["close"].values, df["volume"].values
+        px = self._price(ticker) or float(c[-1])
+        evs = [classify(x) for x in titles]
+        n_today = len(titles)
+        past = self.store.query_df("SELECT COUNT(*) AS n FROM news_live WHERE ticker=? AND ts >= ?",
+                                   (ticker, (datetime.utcnow() - timedelta(days=20)).isoformat()))
+        base = max(float(past["n"].iloc[0]) / 20.0, 1.0) if len(past) else 1.0
+        row = {"market": m, "text": " || ".join(titles[:30]), "n": n_today, "buzz": n_today / base,
+               "gap": px / float(c[-1]) - 1, "mom5": c[-1] / c[-6] - 1, "mom20": c[-1] / c[-21] - 1,
+               "liq": math.log1p(float((c[-20:] * v[-20:]).mean())), "net_dir": sum(e.direction for e in evs if e)}
+        for k in KINDS:
+            row[f"k_{k}"] = sum(1 for e in evs if e and e.kind == k)
+        X = pd.DataFrame([row])
+        out = []
+        for tgt in ("ar1", "ar3"):
+            reg, scaler = mdl["models"][tgt]
+            Xs, _ = _features(X, scaler)
+            out.append(float(reg.predict(Xs)[0]))
+        return out[0], out[1]
 
     # ------------------------------------------------------------ helpers
     def _mc(self, m: str) -> dict:
@@ -80,38 +141,58 @@ class EventTrader:
 
     # ------------------------------------------------------------ events
     def fetch_new(self, m: str) -> list[dict]:
-        today = self.markets[m].now().date()
+        """New headlines since the last poll, matched to tickers and stored for retraining."""
+        from ..data.universe import UNIVERSES
+        from . import live_news
+
         try:
             if m == "NSE":
-                evs = sources.fetch_bse(today - timedelta(days=1), today, sources.BSE_SUBCATS, pause=0.3)
+                rows = live_news.india_headlines(self.matcher())
             else:
-                ua = self.ec.get("sec_user_agent", "FundForge Research sahilshakoor786@users.noreply.github.com")
-                evs = sources.fetch_sec(today - timedelta(days=1), today, ua, pause=0.2)
+                uni = {"US": "us_large", "HK": "hk_china"}[m]
+                rows = live_news.google_headlines(UNIVERSES[uni], m, hours=6)
         except Exception as e:
-            log.warning("event fetch failed for %s: %s", m, e)
+            log.warning("headline fetch failed for %s: %s", m, e)
             return []
-        seen = set(self._kv(f"seen:{m}", []))
         boot = not self._kv(f"bootstrapped:{m}", False)
         new = []
-        for e in evs:
-            key = f"{e['ticker']}|{e['ts']}|{e['kind']}"
-            if key in seen:
-                continue
-            seen.add(key)
-            new.append(e)
-        self.store.kv_set(f"seen:{m}", sorted(seen)[-5000:])
-        if boot:  # first run: everything already published is old news
+        for it in rows:
+            ev = classify(it["title"])
+            cur = self.store.execute(
+                "INSERT OR IGNORE INTO news_live (ticker, market, ts, title, url, source, kind, direction) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (it["ticker"], m, it["ts"].isoformat(), it["title"][:300], it["url"], it["source"],
+                 ev.kind if ev else None, ev.direction if ev else 0))
+            if cur.rowcount and not boot:
+                new.append({"ticker": it["ticker"], "market": m, "ts": it["ts"], "source": it["source"],
+                            "kind": ev.kind if ev else "news", "direction": ev.direction if ev else 0,
+                            "strength": ev.strength if ev else 0.0, "amount_local": None,
+                            "headline": it["title"][:300]})
+        if boot:
             self.store.kv_set(f"bootstrapped:{m}", True)
-            return []
         return new
 
     def passes(self, m: str, e: dict) -> tuple[bool, str]:
         mc = self._mc(m)
-        kinds = mc.get("kinds") or []
-        if e["direction"] <= 0:
-            return False, "bad news (we never short)"
-        if kinds and e["kind"] not in kinds:
-            return False, f"event type {e['kind']} not traded (study showed no edge)"
+        if mc.get("use_news_model", True):
+            titles = self.store.query_df(
+                "SELECT title FROM news_live WHERE ticker=? AND ts >= ? ORDER BY ts DESC LIMIT 30",
+                (e["ticker"], (datetime.utcnow() - timedelta(hours=18)).isoformat()))["title"].tolist() or [e["headline"]]
+            pred = self.predict(m, e["ticker"], titles)
+            if pred is None:
+                return False, "news model has not passed its test yet (recording only)"
+            self.store.execute("UPDATE news_live SET pred1=?, pred3=? WHERE ticker=? AND title=?",
+                               (pred[0], pred[1], e["ticker"], e["headline"]))
+            need = float(mc.get("min_pred3", 0.01))
+            if pred[1] < need:
+                return False, f"model expects only {pred[1]:+.2%} over 3 days"
+            e["headline"] = f"[model +{pred[1]:.1%}/3d] " + e["headline"]
+        else:
+            kinds = mc.get("kinds") or []
+            if e["direction"] <= 0:
+                return False, "bad news (we never short)"
+            if kinds and e["kind"] not in kinds:
+                return False, f"event type {e['kind']} not traded (study showed no edge)"
         hist = self.prov.history([e["ticker"]], date.today() - timedelta(days=45))
         df = hist.get(e["ticker"])
         if df is None or len(df) < 10:
@@ -169,7 +250,8 @@ class EventTrader:
         equity = br.cash() + sum(q * (self._price(t) or 0) for t, q in pos.items())
         budget = min(br.cash() * 0.98, equity * float(mc.get("position_pct", 0.2)))
         qty = budget / px
-        qty = math.floor(qty * 1e4) / 1e4 if mc.get("fractional") else math.floor(qty)
+        lot = int(self.cfg.market(m).get("lot_size", 1) or 1)
+        qty = math.floor(qty * 1e4) / 1e4 if mc.get("fractional") else math.floor(qty / lot) * lot
         if qty <= 0:
             self._log_line(m, f"SKIP {e['ticker']}: price {px:,.2f} too high for budget {budget:,.0f}")
             return

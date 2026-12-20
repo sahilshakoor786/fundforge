@@ -305,3 +305,36 @@ def test_news_model_learns_planted_reaction():
     ds = build_dataset(pd.DataFrame(rows), prices)
     out, _ = train_eval(ds)
     assert out["results"]["ar1"]["test_ic"] > 0.3 and out["pass"]
+
+
+def test_event_trader_records_news_and_trades_only_with_a_passed_model(tmp_path, monkeypatch):
+    from datetime import datetime, timezone, time as dtime
+    from fundforge.events import live_news
+    from fundforge.events.live import EventTrader
+    cfg = Config.load("config/paper_3day.yaml", overrides={
+        "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
+        "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
+        "events": {"db_path": str(tmp_path / "ev.db")}})
+    tr = EventTrader(cfg)
+    now = datetime.now(timezone.utc)
+    heads = [{"ts": now, "title": "Titagarh Rail bags Rs 1,800 crore order from Indian Railways", "url": "u1",
+              "source": "et", "ticker": "TITAGARH.NS", "market": "NSE"}]
+    monkeypatch.setattr(live_news, "india_headlines", lambda matcher: heads)
+    monkeypatch.setattr(live_news, "google_headlines", lambda names, m, hours=6, pause=2.0: [])
+    monkeypatch.setattr(EventTrader, "matcher", lambda self: None)
+    idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=60)
+    df = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 5e6}, index=idx)
+    monkeypatch.setattr(tr.prov, "history", lambda ts, start, end=None: {t: df for t in ts})
+    monkeypatch.setattr(tr.prov, "latest_prices", lambda ts: {t: 100.0 for t in ts})
+    for mk in tr.markets.values():
+        mk.open, mk.close = dtime(0, 0), dtime(23, 59)
+        monkeypatch.setattr(mk, "is_trading_day", lambda d: True)
+    assert tr.fetch_new("NSE") == []                 # first run: existing headlines are old news
+    heads[0] = dict(heads[0], url="u2")
+    tr.step()                                        # no passed model -> record only, no trade
+    assert tr.store.query_df("SELECT COUNT(*) n FROM news_live")["n"].iloc[0] >= 2
+    assert not tr.brokers["NSE"].positions()
+    monkeypatch.setattr(EventTrader, "predict", lambda self, m, t, titles: (0.01, 0.03))
+    heads[0] = dict(heads[0], url="u3", title="Titagarh Rail wins another big order")
+    tr.step()
+    assert "TITAGARH.NS" in tr.brokers["NSE"].positions()
