@@ -45,6 +45,10 @@ grep -q "events_log" /usr/local/bin/fundforge-snapshot || \
 if ! grep -q "dip-study v1" reports/dip_study.txt 2>/dev/null; then
   sudo -u fundforge nohup .venv/bin/python -m fundforge -c config/paper_3day.yaml dip-study > reports/dip_study_log.txt 2>&1 &
 fi
+# Rule A/B test (spike block, industry cap, stops) after the research jobs.
+if ! grep -q "ab-test v1" reports/ab_test.txt 2>/dev/null && ! pgrep -f "[r]un_ab.sh" >/dev/null; then
+  nohup bash deploy/run_ab.sh >/dev/null 2>&1 &
+fi
 # Research (source check, news-event study, news-reaction model): restart only when its version changes.
 RV=$(cat deploy/research_version 2>/dev/null)
 if [ ! -f /opt/fundforge/.research_version ] && pgrep -f "[r]un_research.sh" >/dev/null; then

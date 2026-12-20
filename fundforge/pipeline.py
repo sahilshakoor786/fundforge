@@ -156,6 +156,28 @@ def effective_top_k(cfg: Config, market: str, equity: float | None, gross: float
     return k
 
 
+def spike_flags(state: MarketState, d: pd.Timestamp, universe: list[str]) -> set[str]:
+    """Stocks that just spiked: do not chase them with a NEW buy (held ones are untouched).
+    Over the last two sessions: a 10%+ day, 3x volume with a 4%+ move, an 8%+ opening gap,
+    a high-low range above 13% of the close, or volume above 5x its 20-day average."""
+    P = state.panel
+    if d not in P["close"].index:
+        return set()
+    i = P["close"].index.get_loc(d)
+    if i < 22:
+        return set()
+    out = set()
+    c, o, h, lo, v = (P[k][universe] for k in ("close", "open", "high", "low", "volume"))
+    for j in (i - 1, i):
+        ret = c.iloc[j] / c.iloc[j - 1] - 1
+        gap = o.iloc[j] / c.iloc[j - 1] - 1
+        rng = (h.iloc[j] - lo.iloc[j]) / c.iloc[j]
+        vr = v.iloc[j] / v.iloc[j - 20:j].mean()
+        bad = (ret.abs() >= 0.10) | ((vr >= 3) & (ret.abs() >= 0.04)) | (gap.abs() >= 0.08) | (rng > 0.13) | (vr > 5)
+        out |= set(bad[bad.fillna(False)].index)
+    return out
+
+
 def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, held: set[str],
                     cfg: Config, exclusions: set[str] | None = None,
                     equity: float | None = None) -> tuple[dict[str, float], pd.DataFrame, dict]:
@@ -177,6 +199,7 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
         banned = banned_set(state.manip[universe] if universe else state.manip, d,
                             float(sv.get("exclude_threshold", 0.55)), int(sv.get("cooloff_days", 30)))
     banned_all = set(banned) | {t for t in universe if t.upper() in exclusions}
+    spikes = spike_flags(state, d, universe) if s.get("spike_block", False) else set()
     # not eligible anymore (illiquid/cheap) -> no new buys, but keep scoring held names
     not_elig = {t for t in universe if not bool(elig_row.get(t, False))}
 
@@ -184,8 +207,10 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
     vol = state.feats["vol_60"].loc[d].reindex(universe) if d in state.feats["vol_60"].index else pd.Series(dtype=float)
     expo = float(state.exposure.get(d, 1.0))
     gross = float(r.get("max_gross_exposure", 0.95)) * expo
+    from .data.universe import SECTORS
     targets = select_and_weight(
-        combined, vol, held=held - banned_all, banned=banned_all | (not_elig - held),
+        combined, vol, held=held - banned_all, banned=banned_all | (not_elig - held) | (spikes - held),
+        sectors=SECTORS, max_per_sector=int(s.get("max_per_sector", 0) or 0),
         top_k=effective_top_k(cfg, m, equity, gross), hold_buffer=float(s.get("hold_buffer", 2.0)),
         weighting=s.get("weighting", "inverse_vol"),
         max_pos=float(market_param(cfg, m, "max_position_pct", "risk", 0.15)),

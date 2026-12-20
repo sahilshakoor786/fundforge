@@ -353,3 +353,20 @@ def test_event_trader_records_news_and_trades_only_with_a_passed_model(tmp_path,
     heads[0] = dict(heads[0], url="u3", title="Titagarh Rail wins another big order")
     tr.step()
     assert "TITAGARH.NS" in tr.brokers["NSE"].positions()
+
+
+def test_spike_block_and_sector_cap():
+    from types import SimpleNamespace
+    from fundforge.pipeline import spike_flags
+    idx = pd.bdate_range("2025-01-01", periods=40)
+    base = pd.DataFrame(100.0, index=idx, columns=["A", "B"])
+    vol = pd.DataFrame(1e6, index=idx, columns=["A", "B"])
+    close = base.copy(); close.iloc[-1, 0] = 112.0          # A jumps 12% today
+    P = {"close": close, "open": base.copy(), "high": close.copy(), "low": base.copy(), "volume": vol}
+    st = SimpleNamespace(panel=P)
+    assert spike_flags(st, idx[-1], ["A", "B"]) == {"A"}
+    combined = pd.Series({"HDFCBANK.NS": 0.9, "ICICIBANK.NS": 0.8, "SBIN.NS": 0.7, "TCS.NS": 0.6})
+    from fundforge.data.universe import SECTORS
+    w = select_and_weight(combined, pd.Series(0.02, index=combined.index), held=set(), banned=set(), top_k=3,
+                          sectors=SECTORS, max_per_sector=2)
+    assert set(w) == {"HDFCBANK.NS", "ICICIBANK.NS", "TCS.NS"}      # third bank skipped

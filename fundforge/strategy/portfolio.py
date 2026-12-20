@@ -27,18 +27,29 @@ def combine_signals(ml: pd.Series, sentiment: pd.Series | None, manip: pd.Series
 
 def select_and_weight(combined: pd.Series, vol: pd.Series, held: set[str], banned: set[str],
                       top_k: int, hold_buffer: float = 2.0, weighting: str = "inverse_vol",
-                      max_pos: float = 0.15, gross: float = 0.95) -> dict[str, float]:
+                      max_pos: float = 0.15, gross: float = 0.95,
+                      sectors: dict[str, str] | None = None, max_per_sector: int = 0) -> dict[str, float]:
     ranked = combined.drop(labels=[t for t in banned if t in combined.index]).dropna()
     ranked = ranked.sort_values(ascending=False)
     if ranked.empty or gross <= 0:
         return {}
     buffer_set = set(ranked.index[: max(top_k, int(math.ceil(top_k * hold_buffer)))])
     chosen = [t for t in ranked.index if t in held and t in buffer_set][:top_k]
+    per: dict[str, int] = {}
+    if sectors and max_per_sector > 0:
+        for t in chosen:
+            per[sectors.get(t, t)] = per.get(sectors.get(t, t), 0) + 1
     for t in ranked.index:
         if len(chosen) >= top_k:
             break
-        if t not in chosen:
-            chosen.append(t)
+        if t in chosen:
+            continue
+        if sectors and max_per_sector > 0:
+            sec = sectors.get(t, t)
+            if per.get(sec, 0) >= max_per_sector:
+                continue            # already enough of this industry
+            per[sec] = per.get(sec, 0) + 1
+        chosen.append(t)
     if weighting == "inverse_vol":
         v = vol.reindex(chosen)
         floor = np.nanpercentile(vol.dropna(), 10) if vol.notna().any() else 0.01

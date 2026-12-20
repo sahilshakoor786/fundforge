@@ -176,6 +176,8 @@ def main(argv=None) -> None:
     p.add_argument("--sources", default="bse,sec,dod"); p.add_argument("--refresh", action="store_true")
     p.add_argument("--out", default="reports/event_study.txt")
     sub.add_parser("event-run", help="paper-trade news events (separate service)")
+    p = sub.add_parser("ab-test", help="test rule changes against the current bot on real history")
+    p.add_argument("--out", default="reports/ab_test.txt")
     p = sub.add_parser("dip-study", help="does buying right after a panic drop pay? (needs internet)")
     p.add_argument("--out", default="reports/dip_study.txt")
     p = sub.add_parser("source-check", help="which news/opinion sources answer from this machine")
@@ -194,6 +196,9 @@ def main(argv=None) -> None:
         return cmd_backtest(cfg, args)
     if args.cmd == "status":
         return cmd_status(cfg, args)
+    if args.cmd == "ab-test":
+        from .backtest.ab import cmd_ab_test
+        return cmd_ab_test(cfg, args)
     if args.cmd == "dip-study":
         from .events.dip_study import cmd_dip_study
         return cmd_dip_study(cfg, args)

@@ -68,3 +68,26 @@ def get_universe(spec) -> dict[str, str]:
     if spec in UNIVERSES:
         return dict(UNIVERSES[spec])
     raise KeyError(f"Unknown universe '{spec}'. Options: {list(UNIVERSES)} or a list of tickers.")
+
+
+# Industry of each followed stock (for the "at most N per industry" rule).
+_SECTOR_LISTS = {
+    "banks": "HDFCBANK.NS ICICIBANK.NS SBIN.NS KOTAKBANK.NS AXISBANK.NS INDUSINDBK.NS JPM BAC GS 0939.HK 1398.HK 0005.HK",
+    "finance": "BAJFINANCE.NS BAJAJFINSV.NS CHOLAFIN.NS SBILIFE.NS HDFCLIFE.NS BRK-B V MA 2318.HK 1299.HK 0388.HK",
+    "it_software": "TCS.NS INFY.NS WIPRO.NS HCLTECH.NS TECHM.NS LTIM.NS MSFT ORCL CRM ADBE PLTR",
+    "semis": "NVDA AVGO AMD INTC QCOM TXN MU AMAT TSM ASML 0981.HK ANET",
+    "internet": "GOOGL META AMZN NFLX UBER 0700.HK 9988.HK 3690.HK 9618.HK 9999.HK 9888.HK",
+    "hardware": "AAPL 1810.HK",
+    "energy": "RELIANCE.NS ONGC.NS BPCL.NS IOC.NS COALINDIA.NS XOM CVX 0883.HK 0857.HK",
+    "power_utilities": "POWERGRID.NS NTPC.NS TATAPOWER.NS",
+    "consumer_staples": "HINDUNILVR.NS ITC.NS NESTLEIND.NS BRITANNIA.NS TATACONSUM.NS DABUR.NS GODREJCP.NS PG KO PEP COST WMT",
+    "consumer_disc": "TITAN.NS TRENT.NS DMART.NS ASIANPAINT.NS PIDILITIND.NS HAVELLS.NS HD DIS 2020.HK 0027.HK",
+    "autos": "MARUTI.NS M&M.NS EICHERMOT.NS HEROMOTOCO.NS BAJAJ-AUTO.NS TVSMOTOR.NS TSLA 1211.HK 2015.HK",
+    "pharma_health": "SUNPHARMA.NS DRREDDY.NS CIPLA.NS DIVISLAB.NS APOLLOHOSP.NS UNH JNJ LLY ABBV MRK",
+    "metals_materials": "TATASTEEL.NS HINDALCO.NS VEDL.NS ULTRACEMCO.NS GRASIM.NS",
+    "industrials": "LT.NS SIEMENS.NS ADANIPORTS.NS CAT DE GE HON",
+    "defence_aero": "HAL.NS BEL.NS LMT RTX NOC GD BA",
+    "telecom": "BHARTIARTL.NS 0941.HK",
+    "real_estate": "0016.HK",
+}
+SECTORS = {t: sec for sec, tickers in _SECTOR_LISTS.items() for t in tickers.split()}

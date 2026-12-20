@@ -69,12 +69,36 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
     fees_paid = 0.0
     kill_dd = float(risk.get("max_drawdown_kill_pct", 0.15))
 
+    stop_loss = float(risk.get("stop_loss_pct", 0) or 0)
+    trail = float(risk.get("trailing_stop_pct", 0) or 0)
+    stop_cool = int(risk.get("stop_cooloff_days", 10))
+    basis: dict[str, float] = {}       # average cost per held stock
+    high: dict[str, float] = {}        # highest close since bought
+    stop_sells: set[str] = set()
+    blocked: dict[str, int] = {}       # ticker -> day index until which no re-buy
     cash, shares = capital, {}
     equity_hist, trades, banned_log = {}, [], []
     peak, killed_until, pending = capital, -1, None
     traded_value = 0.0
 
     for i, d in enumerate(dates):
+        # 0) stop-loss / trailing-stop exits decided at yesterday's close
+        if stop_sells:
+            px_open = o.loc[d]
+            for t in list(stop_sells):
+                p = px_open.get(t, np.nan)
+                if t in shares and not math.isnan(p):
+                    q = shares.pop(t)
+                    cash += q * p * (1 - cost) - flat_fee
+                    fees_paid += flat_fee
+                    traded_value += q * p
+                    trades.append((d, t, "SELL", q, p))
+                    basis.pop(t, None)
+                    high.pop(t, None)
+                    blocked[t] = i + stop_cool
+            stop_sells = set()
+            if pending is not None:
+                pending = {t: w for t, w in pending.items() if blocked.get(t, -1) < i}
         # 1) execute yesterday's decision at today's open
         if pending is not None:
             targets = pending
@@ -104,6 +128,8 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
                     shares[t] -= q
                     if shares[t] <= 0:
                         del shares[t]
+                        basis.pop(t, None)
+                        high.pop(t, None)
             for t, tgt in want.items():                               # then buys
                 cur = shares.get(t, 0)
                 if tgt > cur:
@@ -119,6 +145,8 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
                     cash -= q * p * (1 + cost)
                     traded_value += q * p
                     trades.append((d, t, "BUY", q, p))
+                    basis[t] = (basis.get(t, 0.0) * cur + q * p * (1 + cost)) / (cur + q)
+                    high[t] = max(high.get(t, 0.0), p)
                     shares[t] = cur + q
             pending = None
 
@@ -127,6 +155,15 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
         eq = cash + sum(q * px.get(t, 0.0) for t, q in shares.items() if not math.isnan(px.get(t, np.nan)))
         equity_hist[d] = eq
         peak = max(peak, eq)
+        if stop_loss > 0 or trail > 0:
+            for t in list(shares):
+                p = px.get(t, np.nan)
+                if math.isnan(p):
+                    continue
+                high[t] = max(high.get(t, p), p)
+                if (stop_loss > 0 and p < basis.get(t, p) * (1 - stop_loss)) or \
+                        (trail > 0 and p < high[t] * (1 - trail)):
+                    stop_sells.add(t)
 
         # 3) risk: drawdown kill switch (in live trading a human must resume;
         #    here we simulate a resume after a cool-off period)
@@ -144,7 +181,9 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
         if i % every == 0 and d in pred_wide.index:
             scores = pred_wide.loc[d].dropna()
             if len(scores) >= 5:
-                targets, table, banned = compute_targets(state, d, scores, set(shares), cfg, equity=eq)
+                scores = scores.drop(labels=[t for t, until in blocked.items() if until >= i and t in scores.index])
+                targets, table, banned = compute_targets(state, d, scores, set(shares) - stop_sells, cfg, equity=eq)
+                targets = {t: w for t, w in targets.items() if t not in stop_sells}
                 for t, sc in banned.items():
                     banned_log.append((d, t, f"manip {sc:.2f}"))
                 pending = targets
