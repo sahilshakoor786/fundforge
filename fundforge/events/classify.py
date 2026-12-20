@@ -40,7 +40,7 @@ BIG_PARTNERS = _rx(r"\b(nvidia|microsoft|google|alphabet|amazon|aws|apple|meta|o
 
 RULES: list[tuple[str, int, float, re.Pattern]] = [
     ("mgmt_return", +1, 0.7, _rx(r"\b(ceo|founder|chairman|managing director)\b.{0,40}\b(reinstated|returns?|rejoins?|is back|comes back|"
-                                  r"brought back)\b|\breinstate[sd]?\b.{0,40}\b(ceo|founder)\b")),
+                                  r"brought back)\b|\b(reinstate[sd]?|returns?|rejoins?|is back|back as|brings?\b.{0,30}\bback)\b.{0,40}\b(ceo|founder)\b")),
     ("acquisition_target", +1, 0.9, _rx(r"\b(to be acquired|agrees? to be acquired|takeover (offer|bid)|open offer|"
                                          r"buyout offer|to be bought)\b")),
     ("approval", +1, 0.7, _rx(r"\b(fda approv\w*|usfda approv\w*|receives? (final )?approval|approval (from|for)|"

@@ -50,6 +50,7 @@ def fetch_bse(start: date, end: date, subcats=BSE_SUBCATS, pause: float = 2.5,
               session: requests.Session | None = None) -> list[dict]:
     s = session or _bse_session()
     out: list[dict] = []
+    refused = 0
     for cat, sub in subcats:
         d0 = start
         while d0 <= end:
@@ -60,18 +61,19 @@ def fetch_bse(start: date, end: date, subcats=BSE_SUBCATS, pause: float = 2.5,
                           "strScrip": "", "strSearch": "P", "strToDate": d1.strftime("%Y%m%d"),
                           "strType": "C", "subcategory": sub}
                 rows, r = [], None
-                for attempt in (1, 2):
-                    try:
-                        r = s.get(BSE_API, params=params, timeout=30)
+                try:
+                    r = s.get(BSE_API, params=params, timeout=30)
+                    if r.status_code == 403:
+                        refused += 1
+                        log.warning("BSE refused access (HTTP 403) for %s %s", sub, d0)
+                        if refused >= 3:
+                            log.warning("BSE blocks this server; not retrying (respecting the block)")
+                            return out
+                    else:
                         rows = r.json().get("Table") or []
-                        break
-                    except Exception as e:
-                        if attempt == 1:
-                            log.warning("BSE %s %s p%d: HTTP %s %r — retrying in 20s", sub, d0, page,
-                                        getattr(r, "status_code", "?"), (getattr(r, "text", "") or "")[:120])
-                            time.sleep(20)
-                        else:
-                            log.warning("BSE fetch failed %s %s p%d: %s", sub, d0, page, e)
+                        refused = 0
+                except Exception as e:
+                    log.warning("BSE fetch failed %s %s p%d: %s", sub, d0, page, e)
                 for x in rows:
                     ev = _bse_event(x, sub)
                     if ev:

@@ -285,3 +285,23 @@ def test_news_shock_sells_held_stock_and_blocks_rebuy(tmp_path, monkeypatch):
     assert o.iloc[0]["status"] == "filled" and "mgmt_exit" in o.iloc[0]["reason"]
     assert eng.store.kv_get("shock_block:US:NVDA")
     assert eng.job_shock() == 0              # the same headline is not acted on twice
+
+
+def test_news_model_learns_planted_reaction():
+    from fundforge.events.news_model import build_dataset, train_eval
+    rng = np.random.default_rng(1)
+    idx = pd.bdate_range("2025-01-01", periods=240)
+    prices = {"SPY": pd.DataFrame({"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1e6}, index=idx)}
+    rows = []
+    for i in range(30):
+        c = 100 * np.cumprod(1 + rng.normal(0, 0.01, len(idx)))
+        df = pd.DataFrame({"open": c.copy(), "high": c * 1.01, "low": c * 0.99, "close": c, "volume": 1e6}, index=idx)
+        for d in rng.choice(np.arange(30, 230), 20, replace=False):
+            good = rng.random() < 0.5
+            rows.append({"ticker": f"T{i}", "market": "US", "title": "wins government contract" if good else "CEO resigns",
+                         "ts": (idx[d] - pd.Timedelta(hours=4)).tz_localize("America/New_York").tz_convert("UTC")})
+            df.iloc[d, 3] = df.iloc[d, 0] * (1.015 if good else 0.985)
+        prices[f"T{i}"] = df
+    ds = build_dataset(pd.DataFrame(rows), prices)
+    out, _ = train_eval(ds)
+    assert out["results"]["ar1"]["test_ic"] > 0.3 and out["pass"]

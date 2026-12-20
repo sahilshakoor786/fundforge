@@ -176,6 +176,11 @@ def main(argv=None) -> None:
     p.add_argument("--sources", default="bse,sec,dod"); p.add_argument("--refresh", action="store_true")
     p.add_argument("--out", default="reports/event_study.txt")
     sub.add_parser("event-run", help="paper-trade news events (separate service)")
+    p = sub.add_parser("source-check", help="which news/opinion sources answer from this machine")
+    p.add_argument("--out", default="reports/source_check.txt")
+    p = sub.add_parser("news-model", help="learn how prices reacted to headlines, test on unseen days")
+    p.add_argument("--months", type=int, default=3); p.add_argument("--no-collect", action="store_true")
+    p.add_argument("--out", default="reports/news_model.txt")
     args = ap.parse_args(argv)
 
     cfg = Config.load(args.config)
@@ -187,6 +192,12 @@ def main(argv=None) -> None:
         return cmd_backtest(cfg, args)
     if args.cmd == "status":
         return cmd_status(cfg, args)
+    if args.cmd == "source-check":
+        from .events.source_check import cmd_source_check
+        return cmd_source_check(cfg, args)
+    if args.cmd == "news-model":
+        from .events.news_model import cmd_news_model
+        return cmd_news_model(cfg, args)
     if args.cmd == "event-run":
         from .events.live import cmd_event_run
         return cmd_event_run(cfg, args)

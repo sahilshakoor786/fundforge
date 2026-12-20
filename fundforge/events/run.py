@@ -50,21 +50,21 @@ def cmd_event_study(cfg, args) -> None:
     ua = os.environ.get("SEC_USER_AGENT", "FundForge Research sahilshakoor786@users.noreply.github.com")
     parts = []
     if "bse" in args.sources:
-        orders = _load_or_fetch(data / "events_bse_orders_v2.csv",
+        orders = _load_or_fetch(data / "events_bse_orders_v3.csv",
                                 lambda: sources.fetch_bse(start, end, sources.BSE_SUBCATS[:3]), args.refresh)
         recent = max(start, date(end.year - 1, end.month, 1))
-        pr = _load_or_fetch(data / "events_bse_press_v2.csv",
+        pr = _load_or_fetch(data / "events_bse_press_v3.csv",
                             lambda: sources.fetch_bse(recent, end, sources.BSE_SUBCATS[3:]), args.refresh)
         parts += [orders, pr]
     if "sec" in args.sources:
-        parts.append(_load_or_fetch(data / "events_sec_v2.csv", lambda: sources.fetch_sec(start, end, ua), args.refresh))
+        parts.append(_load_or_fetch(data / "events_sec_v3.csv", lambda: sources.fetch_sec(start, end, ua), args.refresh))
     if "dod" in args.sources:
         parts.append(_load_or_fetch(data / "events_dod.csv",
                                     lambda: sources.fetch_dod(date(start.year - 2, 1, 1), end), args.refresh))
     parts = [p for p in parts if p is not None and len(p)]
     if not parts:
         print("No events fetched: data sources unreachable.")
-        Path(args.out).write_text("=== event-study v2 ===\nNo events fetched: data sources unreachable.\n")
+        Path(args.out).write_text("=== event-study v3 ===\nNo events fetched: data sources unreachable.\n")
         return
     ev = pd.concat(parts, ignore_index=True)
     ev["ts"] = pd.to_datetime(ev["ts"], errors="coerce")
