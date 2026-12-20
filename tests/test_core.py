@@ -227,3 +227,36 @@ def test_live_mode_requires_explicit_opt_in(tmp_path, monkeypatch):
     monkeypatch.setenv("FUNDFORGE_LIVE", "I_ACCEPT_THE_RISK")
     ok, why = eng.live_allowed()
     assert not ok and "live gate" in why                 # no paper track record yet
+
+
+# ----------------------------------------------------------------- news events
+def test_event_reader_orders_vs_legal_orders():
+    from fundforge.events.classify import classify, parse_amount
+    assert classify("The Company has received an order worth INR 6.2 Crore for steel girders").direction == 1
+    assert classify("Bags order worth Rs. 1,250 crore from NHAI").kind == "gov_contract"
+    assert classify("Receipt of Order from Deputy Commissioner under Section 73 of GST Act") is None
+    assert classify("Raytheon awarded $2.1 billion U.S. Navy contract").kind == "gov_contract"
+    assert classify("ABC Ltd CEO resigns with immediate effect").direction == -1
+    assert parse_amount("order worth Rs. 1,250 crore") == (1250.0, "INR")
+    assert parse_amount("$2.1 billion contract") == (2100.0, "USD")
+
+
+def test_event_study_uses_first_tradable_open():
+    import pandas as pd
+    from fundforge.events.study import entry_index, measure
+    idx = pd.bdate_range("2025-01-01", periods=60)
+    px = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1e6}, index=idx)
+    d = idx[40]
+    # stock gaps up 5% the day after news, then drifts +1%/day; index flat
+    px.loc[d:, ["open", "close", "high"]] = 105.0
+    px.loc[idx[41]:, "close"] = [105 * 1.01 ** (k + 1) for k in range(len(idx) - 41)]
+    bench = pd.DataFrame({"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1}, index=idx)
+    # announced after the close the day before -> first tradable open is day 40 (after the gap)
+    ts = idx[39] + pd.Timedelta(hours=18)
+    assert entry_index(idx, ts, "US", False) == 40
+    ev = pd.DataFrame([{"ticker": "X", "market": "US", "source": "T", "kind": "order_win", "direction": 1,
+                        "ts": ts, "headline": "x", "amount_local": None, "date_only": False}])
+    res = measure(ev, {"X": px}, {"US": bench})
+    assert abs(res.loc[0, "gap_before"] - 0.05) < 1e-9          # the jump we could not catch
+    assert res.loc[0, "ar1"] < 0.001                             # day 40: open 105 -> close 105, minus cost
+    assert res.loc[0, "ar3"] > 0.015                             # the drift after entry
