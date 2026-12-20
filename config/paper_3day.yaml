@@ -132,8 +132,6 @@ news:
   lookback_days: 7
   sources:
   - google_news
-  - yahoo_rss
-  - gdelt
   sentiment_model: auto
   half_life_days: 2.0
   shock_watch:

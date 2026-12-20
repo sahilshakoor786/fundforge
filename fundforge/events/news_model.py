@@ -55,7 +55,11 @@ def gdelt(query: str, start: datetime, end: datetime) -> list[dict]:
               "startdatetime": start.strftime("%Y%m%d%H%M%S"), "enddatetime": end.strftime("%Y%m%d%H%M%S"),
               "sort": "DateDesc"}
     try:
-        r = requests.get("https://api.gdeltproject.org/api/v2/doc/doc", params=params, headers=UA, timeout=40)
+        for attempt in range(3):     # GDELT asks for at most one request every 5 seconds
+            r = requests.get("https://api.gdeltproject.org/api/v2/doc/doc", params=params, headers=UA, timeout=40)
+            if r.status_code != 429:
+                break
+            time.sleep(15 * (attempt + 1))
         if r.status_code != 200 or not r.text.lstrip().startswith("{"):
             return []
         out = []
