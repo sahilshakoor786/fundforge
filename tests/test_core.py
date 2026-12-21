@@ -547,3 +547,37 @@ def test_lookahead_check_is_clean_and_catches_a_planted_leak(monkeypatch):
     monkeypatch.setattr(bc, "compute_features", leaky)
     r = bc.check_market(cfg, "NSE", n_dates=4)
     assert "tomorrow" in r["biased"] and len(r["biased"]) == 1, r
+
+
+def test_email_is_money_first():
+    from fundforge.email_report import render_email, subject_line, total_in_inr
+    s = {"market": "NSE", "currency": "INR", "starting_capital": 10000, "equity": 9970.17, "cash": 6066.47,
+         "day_pnl": -29.83, "day_pct": -0.00298, "total_pnl": -29.83, "total_pct": -0.00298, "bench_day_pct": -0.0065,
+         "positions": [{"ticker": "KOTAKBANK.NS", "name": "Kotak Mahindra Bank Ltd.", "qty": 4, "avg_price": 522.71,
+                        "last": 521.75, "pnl_pct": -0.0018}],
+         "orders": [{"ticker": "MAHABANK.NS", "side": "SELL", "qty": 18, "price": 88.64, "status": "filled",
+                     "reason": "news shock: fraud_default"}]}
+    us = {"market": "US", "currency": "USD", "starting_capital": 200, "equity": 210, "cash": 0, "day_pnl": 10,
+          "day_pct": 0.05, "total_pnl": 10, "total_pct": 0.05, "bench_day_pct": None, "positions": [], "orders": []}
+    h = render_email([s, us], [], "Day 1", {"USD": 92.0})
+    assert "₹9,970.17" in h and "−₹29.83" in h and "ahead of the index by 0.35 pts" in h
+    assert "Kotak Mahindra Bank" in h and "−₹3.84" in h and "news alarm" in h
+    assert "<script" not in h and "<style" not in h                     # email clients strip these
+    tot = total_in_inr([s, us], {"USD": 92.0})
+    assert abs(tot[0] - (9970.17 + 210 * 92)) < 1e-6 and abs(tot[1] - (-29.83 + 920)) < 1e-6
+    assert total_in_inr([s, us], {}) is None                            # no rate, no made-up total
+    assert subject_line([s, us], "Day 1") == "FundForge Day 1: India −0.30% · United States +5.00%"
+
+
+def test_news_trader_locks_a_stock_after_two_losses(tmp_path, monkeypatch):
+    from datetime import date as _d
+    from fundforge.events.live import EventTrader
+    cfg = Config.load("config/paper_3day.yaml", overrides={
+        "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
+        "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
+        "events": {"db_path": str(tmp_path / "ev.db")}})
+    tr = EventTrader(cfg)
+    tr.store.kv_set("losses:US:TSLA", [_d.today().isoformat(), _d.today().isoformat()])
+    monkeypatch.setattr(tr, "_price", lambda t: 100.0)
+    tr.buy("US", {"ticker": "TSLA", "kind": "order_win", "headline": "Tesla wins order"})
+    assert "TSLA" not in tr.brokers["US"].positions()

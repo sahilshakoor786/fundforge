@@ -189,6 +189,13 @@ def main(argv=None) -> None:
     p = sub.add_parser("lookahead-check", help="does any input peek at the future? (idea from freqtrade)")
     p.add_argument("--out", default="reports/lookahead_check.txt")
     p.add_argument("--dates", type=int, default=12)
+    p = sub.add_parser("email-render", help="build the daily email (money first) from daily JSON files")
+    p.add_argument("--main", nargs="*", default=[])
+    p.add_argument("--news", nargs="*", default=[])
+    p.add_argument("--title", default="")
+    p.add_argument("--fx", default="", help='e.g. {"USD": 90.1, "HKD": 11.6}')
+    p.add_argument("--log-url", default="")
+    p.add_argument("--out", default="reports/email.html")
     p = sub.add_parser("news-model", help="learn how prices reacted to headlines, test on unseen days")
     p.add_argument("--months", type=int, default=3); p.add_argument("--no-collect", action="store_true")
     p.add_argument("--out", default="reports/news_model.txt")
@@ -221,6 +228,9 @@ def main(argv=None) -> None:
     if args.cmd == "lookahead-check":
         from .backtest.bias_check import cmd_lookahead_check
         return cmd_lookahead_check(cfg, args)
+    if args.cmd == "email-render":
+        from .email_report import cmd_email_render
+        return cmd_email_render(cfg, args)
     if args.cmd == "news-model":
         from .events.news_model import cmd_news_model
         return cmd_news_model(cfg, args)

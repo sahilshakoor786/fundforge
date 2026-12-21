@@ -285,6 +285,11 @@ class EventTrader:
         if len(pos) >= int(mc.get("max_positions", 5)):
             self._log_line(m, f"SKIP {e['ticker']}: already holding {len(pos)} (max)")
             return
+        # lock a stock that lost money twice in the last 30 days (idea from freqtrade's LowProfitPairs)
+        recent = [d for d in self._kv(f"losses:{m}:{e['ticker']}", []) if d >= (date.today() - timedelta(days=30)).isoformat()]
+        if len(recent) >= int(mc.get("loss_lock_count", 2)):
+            self._log_line(m, f"SKIP {e['ticker']}: lost money on it {len(recent)} times in 30 days (locked)")
+            return
         px = self._price(e["ticker"])
         if not px:
             self._log_line(m, f"SKIP {e['ticker']}: no live price")
@@ -354,14 +359,42 @@ class EventTrader:
             self._log_line(m, f"SELL {pos[t]:g} {t} @ {px:,.2f} [{r.status}] after {h} days, {pnl:+.1%} ({info.get('kind', '')})")
             if r.ok:
                 held.pop(t, None)
+                if pnl < 0:
+                    losses = self._kv(f"losses:{m}:{t}", []) + [date.today().isoformat()]
+                    self.store.kv_set(f"losses:{m}:{t}", losses[-10:])
         self.store.kv_set(f"held:{m}", held)
 
     def mark(self, m: str) -> None:
         br = self.brokers[m]
         pos = br.positions()
-        eq = br.cash() + sum(q * (self._price(t) or 0) for t, q in pos.items())
+        prices = {t: (self._price(t) or 0) for t in pos}
+        eq = br.cash() + sum(q * prices[t] for t, q in pos.items())
+        prev = self.store.equity_curve(f"{m}_EV")
         self.store.record_equity(f"{m}_EV", eq, br.cash(), None, "paper")
         self._log_line(m, f"EOD equity {eq:,.2f} (cash {br.cash():,.2f}, {len(pos)} positions: {', '.join(pos) or 'none'})")
+        try:   # same shape as the main bot's daily JSON, for the email
+            import json
+            from ..data.universe import UNIVERSES
+            from .news_model import MARKET_UNIVERSE
+            cap = float((self.ec.get("markets") or {}).get(m, {}).get("capital", 0)) or eq
+            day = self.markets[m].now().date().isoformat()
+            last = float(prev["equity"].iloc[-1]) if len(prev) else cap
+            names = UNIVERSES.get(MARKET_UNIVERSE.get(m, ""), {})
+            held = self.store.get_positions(f"{m}_EV")
+            orders = self.store.query_df("SELECT ticker, side, qty, price, status, reason FROM orders "
+                                         "WHERE market=? AND ts LIKE ?", (f"{m}_EV", day + "%"))
+            summary = {"market": m, "currency": self.cfg.market(m).get("currency", ""), "starting_capital": cap,
+                       "day": day, "equity": eq, "cash": br.cash(), "day_pnl": eq - last,
+                       "day_pct": eq / last - 1 if last else 0, "total_pnl": eq - cap,
+                       "total_pct": eq / cap - 1 if cap else 0,
+                       "positions": [{"ticker": t, "name": names.get(t, t), "qty": q,
+                                      "avg_price": held.get(t, (q, 0))[1], "last": prices[t],
+                                      "pnl_pct": prices[t] / held[t][1] - 1 if held.get(t) and held[t][1] else 0}
+                                     for t, q in pos.items()],
+                       "orders": orders.to_dict("records")}
+            (self.reports / f"{day}_{m}_EV.json").write_text(json.dumps([summary], default=str, indent=1))
+        except Exception:
+            log.exception("news-trader daily JSON failed (%s)", m)
 
     # ------------------------------------------------------------ panic dips
     DIP_BENCH = {"US": "SPY", "NSE": "^NSEI", "HK": "^HSI"}

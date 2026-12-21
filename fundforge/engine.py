@@ -345,6 +345,7 @@ class Engine:
             self.job_rebalance(m, flatten=True, state=state)
         self.write_report()
         summary = self.summary(m, state)
+        summary["fx_to_inr"] = self.fx_to_inr()
         self.store.kv_set(f"summary:{m}:{d.date()}", summary)
         if not self.sim_date:
             from .daily_report import render_html, render_text, to_json
@@ -356,11 +357,50 @@ class Engine:
             stem.with_suffix(".txt").write_text(text, encoding="utf-8")
             stem.with_suffix(".html").write_text(
                 render_html([summary], f"FundForge {m} — {d.date()} ({self.mode})"), encoding="utf-8")
+            try:
+                self.write_email_page(out)
+            except Exception:
+                log.exception("email page failed")
         if self.cfg.get("alerts.daily_summary", True) and not self.sim_date:
             self.notifier.send(text)
             self.emailer.send(f"FundForge {m} {d.date()}: {summary.get('day_pct', 0):+.2%}",
                               render_html([summary], f"FundForge {m} — {d.date()} ({self.mode})"), text)
         return {"equity": equity, "events": events, "flags": len(flagged), "summary": summary}
+
+    def fx_to_inr(self) -> dict:
+        """Rupees per dollar / per HK dollar, once a day (for the 'all pots together' total)."""
+        key = f"fx:{datetime.now(timezone.utc).date()}"
+        fx = self.store.kv_get(key)
+        if fx:
+            return fx
+        fx = {}
+        try:
+            px = self.pipe.provider.latest_prices(["INR=X", "HKDINR=X"])
+            if px.get("INR=X"):
+                fx["USD"] = float(px["INR=X"])
+            if px.get("HKDINR=X"):
+                fx["HKD"] = float(px["HKDINR=X"])
+        except Exception as e:
+            log.warning("exchange rates not available: %s", e)
+        if len(fx) == 2:
+            self.store.kv_set(key, fx)
+        return fx
+
+    def write_email_page(self, out) -> None:
+        """reports/daily/<today>_EMAIL.html: the latest close of every market + the news trader."""
+        import json
+        from .email_report import render_email
+        main, news, fx = [], [], {}
+        for m in self.cfg.enabled_markets():
+            for kind, bucket in (("", main), ("_EV", news)):
+                files = sorted(out.glob(f"20??-??-??_{m}{kind}.json"))
+                if files:
+                    d = json.loads(files[-1].read_text())
+                    bucket += d
+                    fx = fx or (d[0].get("fx_to_inr") or {})
+        day = datetime.now(timezone.utc).date()
+        (out / f"{day}_EMAIL.html").write_text(
+            render_email(main, news, f"Latest close of each market — {day}", fx), encoding="utf-8")
 
     def summary(self, m: str, state: MarketState | None = None) -> dict:
         from .daily_report import market_summary
