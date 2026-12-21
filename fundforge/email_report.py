@@ -128,7 +128,7 @@ def _market_card(s: dict) -> str:
   <tr><td style='padding:4px 16px;font-size:12px;color:{INK}'>{_vs_index(s)}</td></tr>
   <tr><td style='padding:2px 16px 8px 16px;font-size:12px;color:{GREY}'>
    Since start <b style='color:{_col(s.get("total_pnl"))}'>{money(s.get("total_pnl"), cur, sign=True, dec=2)} ({pct(s.get("total_pct"))})</b>
-   · {invested * 100:.0f}% invested · cash {money(cash, cur)}</td></tr>
+   · {invested * 100:.0f}% invested · cash {money(cash, cur)}{_picker(s)}</td></tr>
   <tr><td style='padding:0 16px 10px 16px'>
    <table width='100%' cellpadding='0' cellspacing='0' style='font-size:13px;color:{INK}'>
     <tr><td style='font-size:11px;color:{GREY};padding-bottom:2px'>HOLDING</td>
@@ -142,6 +142,18 @@ def _market_card(s: dict) -> str:
 
 
 SHADOW_NAME = {"momentum_nse": "Momentum (steady risers)", "vol252+consist12": "Jumpy stocks that rose most months"}
+
+
+PICKER = {"momentum_nse": "momentum", "ai_monthly": "AI (monthly)", "ai_daily": "AI model"}
+CONTROL = {"trend": "trend filter", "vol": "risk control", "brake": "market brake", "plain": "always invested"}
+
+
+def _picker(s: dict) -> str:
+    p = s.get("picker") or {}
+    if not p:
+        return ""
+    return (f"<br>Picks by: {_e(PICKER.get(p.get('pattern'), p.get('pattern')))}"
+            f" + {_e(CONTROL.get(p.get('risk_control'), p.get('risk_control')))}")
 
 
 def _shadow_row(s: dict) -> str:

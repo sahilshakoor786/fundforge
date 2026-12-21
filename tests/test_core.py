@@ -472,6 +472,7 @@ def test_small_account_skips_stocks_it_cannot_afford_and_takes_the_next_best():
     from fundforge.pipeline import Pipeline, compute_targets
     cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}})
     cfg.set("markets.NSE.universe", "nse_large")
+    cfg.set("markets.NSE.strategy.risk_control", "plain")      # this test is about affordability only
     pipe = Pipeline(cfg)
     st = pipe.build("NSE")
     d = st.panel["close"].index[-1]

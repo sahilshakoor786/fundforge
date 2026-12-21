@@ -23,10 +23,15 @@ markets:
     # 21 Dec: universe-lab winner by the pre-set rule (NIFTY 200 + simpler trees: deflated Sharpe
     # 0.90 vs 0.03, 10-day IC +0.021 vs -0.004). Caveat: today's NIFTY 200 members flatter the past.
     universe: nse_200
-    # 21 Dec: extra rebalance today after the "skip stocks one slot can't afford" fix (first run
-    # bought only 2 stocks and left 61% in cash)
-    force_rebalance_id: affordable-fix-1
+    # 21 Dec night: strategy-lab winner by the pre-set rule (fair 2019-2026 head-to-head, real costs):
+    # momentum + trend filter: 28.3%/yr vs NIFTY 11.6%, beat it in both halves, worst fall -15.6%
+    # vs -32.2%, Sharpe 1.41 (AI picker lost the first half). Caveat: today's NIFTY 200 list.
+    # One extra rebalance to move into the new picks.
+    force_rebalance_id: momentum-switch-1
     strategy:
+      pattern: momentum_nse
+      risk_control: trend
+      weighting: equal
       model:
         num_leaves: 7
         min_child_samples: 200
@@ -71,13 +76,19 @@ markets:
     rebalance_time: '10:00'
     calendar: XHKG
     benchmark: ^HSI
-    universe: hk_china
+    # 21 Dec night: strategy-lab winner by the pre-set rule: plain momentum on the Hang Seng list:
+    # 17.9%/yr vs HSI -1.2% (2019-2026, real costs), beat it in both halves, above the old bot's 10.7%.
+    universe: hk_hsi
+    strategy:
+      pattern: momentum_nse
+      risk_control: plain
+      weighting: equal
     starting_capital: 10000
     cost_bps_per_side: 20
     min_avg_turnover: 100000000
     min_price: 1
     lot_size: 100
-    force_rebalance_id: affordable-fix-1    # 21 Dec: first run bought 1 stock, 77% cash
+    force_rebalance_id: momentum-switch-1    # one extra rebalance into the new picks
     top_k: 5
     max_position_pct: 0.3
     min_position_value: 500

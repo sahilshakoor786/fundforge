@@ -21,6 +21,17 @@ def _money(x: float, cur: str) -> str:
     return f"{sign}{s}{abs(x):,.2f}"
 
 
+def _exposure_now(cfg: Config, m: str, state) -> float | None:
+    """Share of the target invested under this market's risk rule (brake / trend / plain / vol)."""
+    if state is None:
+        return None
+    from .pipeline import risk_exposure, strategy_cfg
+    control = strategy_cfg(cfg, m).get("risk_control", "brake")
+    if control == "brake":
+        return float(state.exposure.iloc[-1])
+    return float(risk_exposure(state, state.bench.dropna().index[-1], control))
+
+
 def market_summary(store: Store, cfg: Config, m: str, state=None) -> dict:
     mc = cfg.market(m)
     cur = mc.get("currency", "")
@@ -79,8 +90,11 @@ def market_summary(store: Store, cfg: Config, m: str, state=None) -> dict:
         "kill_switch": bool(store.kv_get(f"kill:{m}", False) or store.kv_get("kill_switch", False)),
         "halted": bool(store.kv_get(f"halt:{m}:{day}", False) or store.kv_get(f"halt_next:{m}", False)),
         "regime": str(state.regime.iloc[-1]) if state is not None else None,
-        "exposure": float(state.exposure.iloc[-1]) if state is not None else None,
+        "exposure": _exposure_now(cfg, m, state),
     }
+    from .pipeline import strategy_cfg
+    sm = strategy_cfg(cfg, m)
+    out["picker"] = {"pattern": sm.get("pattern") or "ai_daily", "risk_control": sm.get("risk_control", "brake")}
     return out
 
 
