@@ -590,3 +590,48 @@ def test_rupees_use_lakh_grouping():
     assert money(-26.77, "INR", sign=True) == "−₹26.77"
     assert money(12345678.9, "INR", dec=2) == "₹1,23,45,678.90"
     assert money(117800, "HKD", dec=0) == "HK$117,800"
+
+
+def test_pattern_lab_finds_planted_momentum_and_uses_no_future():
+    import numpy as np, pandas as pd
+    from fundforge.backtest import pattern_lab as pl
+    idx = pd.bdate_range("2016-01-01", periods=900)
+    rng = np.random.default_rng(1)
+    cols = [f"S{i}" for i in range(30)]
+    drift = np.linspace(-0.0004, 0.0008, 30)                       # higher number = steadier riser
+    r = rng.normal(0, 0.01, (900, 30)) + drift
+    close = pd.DataFrame(100 * np.cumprod(1 + r, axis=0), index=idx, columns=cols)
+    panel = {"close": close, "open": close.shift(1).fillna(close), "high": close, "low": close,
+             "volume": pd.DataFrame(1e6, index=idx, columns=cols)}
+    bench = close.mean(axis=1)
+    sc = pl.scores(panel, bench)
+    elig = pd.DataFrame(True, index=idx, columns=cols)
+    port = pl.run_pattern("momentum_12_1", panel, bench, sc, elig, cost=0.001)
+    ev = pl.evaluate(port, bench.pct_change().fillna(0), n_trials=1)
+    assert ev["excess"] > 0.03                                      # the persistent risers get picked
+    # no future: scores up to day 500 are the same when everything after day 500 is wiped
+    cut = {k: v.iloc[:501] for k, v in panel.items()}
+    sc2 = pl.scores(cut, bench.iloc[:501])
+    for k in ("momentum_12_1", "low_volatility", "near_52w_high", "low_max", "momentum_lowvol"):
+        a, b = sc[k].iloc[500], sc2[k].iloc[500]
+        assert np.allclose(a.fillna(0), b.fillna(0)), k
+    assert pl.passes({"half1": 0.02, "half2": 0.01, "dsr_excess": 0.7})
+    assert not pl.passes({"half1": 0.02, "half2": -0.01, "dsr_excess": 0.9})
+
+
+def test_same_month_score_looks_at_next_month():
+    import numpy as np, pandas as pd
+    from fundforge.backtest import pattern_lab as pl
+    idx = pd.bdate_range("2019-01-01", "2023-12-31")
+    cols = ["A", "B"]
+    close = pd.DataFrame(100.0, index=idx, columns=cols)
+    # A jumps 10% during every February, B never moves
+    for y in range(2019, 2024):
+        feb = idx[(idx.year == y) & (idx.month == 2)]
+        close.loc[feb[-1]:, "A"] *= 1.10
+    panel = {"close": close, "open": close, "high": close, "low": close, "volume": close * 0 + 1e6}
+    sc = pl.scores(panel, close.mean(axis=1))["same_month"]
+    jan_end_2023 = idx[(idx.year == 2023) & (idx.month == 1)][-1]   # a Tuesday, before Jan 31 calendar end
+    assert sc.loc[jan_end_2023, "A"] > sc.loc[jan_end_2023, "B"]
+    mar_end_2023 = idx[(idx.year == 2023) & (idx.month == 3)][-1]
+    assert abs(sc.loc[mar_end_2023, "A"] - sc.loc[mar_end_2023, "B"]) < 1e-9

@@ -196,6 +196,9 @@ def main(argv=None) -> None:
     p.add_argument("--fx", default="", help='e.g. {"USD": 90.1, "HKD": 11.6}')
     p.add_argument("--log-url", default="")
     p.add_argument("--out", default="reports/email.html")
+    p = sub.add_parser("pattern-lab", help="test patterns from published stock-market research on ~5 years")
+    p.add_argument("--out", default="reports/pattern_lab.txt")
+    p.add_argument("--years", type=int, default=11)
     p = sub.add_parser("news-model", help="learn how prices reacted to headlines, test on unseen days")
     p.add_argument("--months", type=int, default=3); p.add_argument("--no-collect", action="store_true")
     p.add_argument("--out", default="reports/news_model.txt")
@@ -231,6 +234,9 @@ def main(argv=None) -> None:
     if args.cmd == "email-render":
         from .email_report import cmd_email_render
         return cmd_email_render(cfg, args)
+    if args.cmd == "pattern-lab":
+        from .backtest.pattern_lab import cmd_pattern_lab
+        return cmd_pattern_lab(cfg, args)
     if args.cmd == "news-model":
         from .events.news_model import cmd_news_model
         return cmd_news_model(cfg, args)

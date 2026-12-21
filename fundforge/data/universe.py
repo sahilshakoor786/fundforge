@@ -59,10 +59,38 @@ HK_CHINA = {
 UNIVERSES = {"nse_large": NSE_LARGE, "us_large": US_LARGE, "hk_china": HK_CHINA}
 
 
+# Hang Seng Index members (Dec 2026, best effort; tickers that no longer trade are simply skipped)
+HK_HSI = {f"{c}.HK": n for c, n in [
+    ("0001", "CK Hutchison"), ("0002", "CLP Holdings"), ("0003", "HK and China Gas"), ("0005", "HSBC Holdings"),
+    ("0006", "Power Assets"), ("0011", "Hang Seng Bank"), ("0012", "Henderson Land"), ("0016", "Sun Hung Kai Properties"),
+    ("0017", "New World Development"), ("0027", "Galaxy Entertainment"), ("0066", "MTR Corporation"),
+    ("0101", "Hang Lung Properties"), ("0175", "Geely Automobile"), ("0241", "Alibaba Health"), ("0267", "CITIC"),
+    ("0285", "BYD Electronic"), ("0288", "WH Group"), ("0291", "China Resources Beer"), ("0316", "Orient Overseas"),
+    ("0322", "Tingyi"), ("0386", "Sinopec"), ("0388", "Hong Kong Exchanges"), ("0669", "Techtronic Industries"),
+    ("0688", "China Overseas Land"), ("0700", "Tencent"), ("0762", "China Unicom"), ("0823", "Link REIT"),
+    ("0836", "China Resources Power"), ("0857", "PetroChina"), ("0868", "Xinyi Glass"), ("0881", "Zhongsheng Group"),
+    ("0883", "CNOOC"), ("0939", "China Construction Bank"), ("0941", "China Mobile"), ("0960", "Longfor Group"),
+    ("0968", "Xinyi Solar"), ("0981", "SMIC"), ("0992", "Lenovo"), ("1024", "Kuaishou"), ("1038", "CK Infrastructure"),
+    ("1044", "Hengan International"), ("1088", "China Shenhua"), ("1093", "CSPC Pharmaceutical"), ("1099", "Sinopharm"),
+    ("1109", "China Resources Land"), ("1113", "CK Asset"), ("1177", "Sino Biopharmaceutical"),
+    ("1209", "China Resources Mixc"), ("1211", "BYD"), ("1299", "AIA Group"), ("1378", "China Hongqiao"),
+    ("1398", "ICBC"), ("1810", "Xiaomi"), ("1876", "Budweiser APAC"), ("1928", "Sands China"),
+    ("1929", "Chow Tai Fook"), ("1997", "Wharf REIC"), ("2015", "Li Auto"), ("2020", "ANTA Sports"),
+    ("2269", "WuXi Biologics"), ("2313", "Shenzhou International"), ("2318", "Ping An Insurance"),
+    ("2319", "China Mengniu"), ("2331", "Li Ning"), ("2382", "Sunny Optical"), ("2388", "BOC Hong Kong"),
+    ("2628", "China Life"), ("2688", "ENN Energy"), ("3690", "Meituan"), ("3692", "Hansoh Pharmaceutical"),
+    ("3968", "China Merchants Bank"), ("3988", "Bank of China"), ("6618", "JD Health"), ("6690", "Haier Smart Home"),
+    ("6862", "Haidilao"), ("9618", "JD.com"), ("9633", "Nongfu Spring"), ("9868", "XPeng"), ("9888", "Baidu"),
+    ("9961", "Trip.com"), ("9988", "Alibaba"), ("9999", "NetEase")]}
+
+UNIVERSES["hk_hsi"] = HK_HSI
+
 # Bigger lists downloaded from the exchange's own index files (refreshed monthly).
 DYNAMIC = {
     "nse_200": ("nifty200.csv", ["https://archives.nseindia.com/content/indices/ind_nifty200list.csv",
                                  "https://www.niftyindices.com/IndexConstituent/ind_nifty200list.csv"], "nse_large"),
+    "us_500": ("sp500.csv", ["https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"],
+               "us_large"),
 }
 
 
@@ -89,7 +117,10 @@ def dynamic_universe(name: str, data_dir: str = "data") -> dict[str, str]:
         try:
             df = pd.read_csv(p)
             df.columns = [c.strip() for c in df.columns]
-            out = {f"{str(s).strip()}.NS": str(n).strip() for s, n in zip(df["Symbol"], df["Company Name"])}
+            if "Company Name" in df:      # NSE index file
+                out = {f"{str(s).strip()}.NS": str(n).strip() for s, n in zip(df["Symbol"], df["Company Name"])}
+            else:                         # S&P 500 list: BRK.B -> BRK-B for Yahoo
+                out = {str(s).strip().replace(".", "-"): str(n).strip() for s, n in zip(df["Symbol"], df["Security"])}
             if len(out) >= 50:
                 return out
         except Exception:
