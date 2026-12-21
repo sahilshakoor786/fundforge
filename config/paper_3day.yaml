@@ -134,7 +134,8 @@ surveillance:
   cooloff_days: 30
 news:
   enabled: true
-  interval_minutes: 60
+  # 120 (was 60) while the 5-year headline download runs: Google News was answering "too many requests"
+  interval_minutes: 120
   lookback_days: 7
   sources:
   - google_news

@@ -177,6 +177,32 @@ class EventTrader:
             self.store.kv_set(f"bootstrapped:{m}", True)
         return new
 
+    GENERIC = {"inc", "corp", "corporation", "company", "holdings", "group", "international", "limited", "ltd",
+               "the", "and", "class", "plc", "technologies", "industries"}
+
+    def about_company(self, m: str, e: dict) -> bool:
+        """Headline names the company (search results also bring airports, sports teams, rivals...)."""
+        if m == "NSE":
+            return True                      # Indian feeds are matched by company name already
+        from ..data.universe import UNIVERSES
+        from .news_model import MARKET_UNIVERSE
+        name = UNIVERSES[MARKET_UNIVERSE[m]].get(e["ticker"], "")
+        words = [w for w in re.findall(r"[a-z0-9&]+", name.lower()) if len(w) >= 3 and w not in self.GENERIC]
+        text = str(e.get("headline", "")).lower()
+        return any(re.search(rf"\b{re.escape(w)}\b", text) for w in words[:2])
+
+    def unproven_ok(self, m: str, e: dict) -> tuple[bool, str]:
+        """With an unproven model, act only on a real positive business event about the company itself."""
+        if (self._model or {}).get("pass"):
+            return True, "ok"
+        if e.get("kind") == "panic_dip":
+            return True, "ok"
+        if not e.get("direction", 0) > 0 or e.get("kind") in (None, "news"):
+            return False, "no clear good-news event (unproven model needs one)"
+        if not self.about_company(m, e):
+            return False, "headline is not about the company"
+        return True, "ok"
+
     def passes(self, m: str, e: dict) -> tuple[bool, str]:
         mc = self._mc(m)
         if mc.get("use_news_model", True):
@@ -192,6 +218,9 @@ class EventTrader:
             pred = self.predict(m, e["ticker"], uniq)
             if pred is None:
                 return False, "news model has not passed its test yet (recording only)"
+            ok, why = self.unproven_ok(m, e)
+            if not ok:
+                return False, why
             self.store.execute("UPDATE news_live SET pred1=?, pred3=? WHERE ticker=? AND title=?",
                                (pred[0], pred[1], e["ticker"], e["headline"]))
             need = float(mc.get("min_pred3", 0.01))
@@ -413,6 +442,8 @@ class EventTrader:
                 if self._session_open(m) and self._minutes_to_close(m) > 30:
                     self.buy(m, e2)
                 else:
+                    if any(q.get("ticker") == e["ticker"] for q in queue):
+                        continue                         # one queued buy per company
                     e2["ref_px"] = self._price(e["ticker"])
                     e2["detected"] = datetime.utcnow().isoformat()
                     queue.append(e2)
@@ -424,7 +455,11 @@ class EventTrader:
                     log.exception("dip scan failed (%s)", m)
             if self._session_open(m) and self._minutes_since_open(m) >= 10 and queue:
                 for e in queue:
-                    self.buy(m, e)
+                    ok, why = self.unproven_ok(m, e)
+                    if ok:
+                        self.buy(m, e)
+                    else:
+                        self._log_line(m, f"DROP queued {e['ticker']}: {why} — {str(e.get('headline', ''))[:80]}")
                 queue = []
             self.store.kv_set(f"queue:{m}", queue[-50:])
             if self._session_open(m) and self._minutes_to_close(m) <= 20:

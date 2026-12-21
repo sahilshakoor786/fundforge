@@ -443,3 +443,21 @@ def test_model_lab_rule_needs_a_clear_win():
             dict(base, variant="d", dsr=0.45, ic=0.02, maxdd=-0.22)]
     assert winners(rows) == {"US": "d"}
     assert winners(rows[:3]) == {"US": "current"}
+
+
+def test_unproven_model_only_acts_on_real_news_about_the_company(tmp_path):
+    from fundforge.events.live import EventTrader
+    cfg = Config.load("config/paper_3day.yaml", overrides={
+        "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
+        "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
+        "events": {"db_path": str(tmp_path / "ev.db")}})
+    tr = EventTrader(cfg)
+    tr._model = {"pass": False}
+    ok = lambda m, t, kind, d, h: tr.unproven_ok(m, {"ticker": t, "kind": kind, "direction": d, "headline": h})[0]
+    assert not ok("US", "TSLA", "news", 0, "Belgrade Nikola Tesla (BEG) live arrivals")          # no event
+    assert not ok("US", "LLY", "approval", 1, "Novo Nordisk wins FDA approval for new weight-loss shot")  # a rival
+    assert ok("US", "LLY", "approval", 1, "Eli Lilly wins FDA approval for new drug")
+    assert not ok("US", "MSFT", "legal_trouble", -1, "Publishers sue Microsoft")                   # bad news
+    assert ok("US", "XOM", "panic_dip", 1, "fell 18% vs the index")
+    tr._model = {"pass": True}
+    assert ok("US", "TSLA", "news", 0, "anything")              # a model that passed is trusted as is
