@@ -24,6 +24,22 @@ def _num(x) -> float | None:
         return None
 
 
+def _indian(n: float, d: int) -> str:
+    """12345678.9 -> 1,23,45,678.90 (lakh / crore grouping)."""
+    txt = f"{n:.{d}f}"
+    whole, _, frac = txt.partition(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        parts = []
+        while len(head) > 2:
+            parts.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            parts.insert(0, head)
+        whole = ",".join(parts + [tail])
+    return whole + ("." + frac if frac else "")
+
+
 def money(x, cur: str, sign: bool = False, dec: int | None = None) -> str:
     x = _num(x)
     if x is None:
@@ -31,7 +47,8 @@ def money(x, cur: str, sign: bool = False, dec: int | None = None) -> str:
     s = SYM.get(cur, cur + " ")
     d = dec if dec is not None else (0 if abs(x) >= 10_000 else 2)
     pre = ("+" if x > 0 else "−" if x < 0 else "") if sign else ("−" if x < 0 else "")
-    return f"{pre}{s}{abs(x):,.{d}f}"
+    body = _indian(abs(x), d) if cur == "INR" else f"{abs(x):,.{d}f}"
+    return f"{pre}{s}{body}"
 
 
 def pct(x, sign: bool = True) -> str:
@@ -166,22 +183,80 @@ def total_in_inr(summaries: list[dict], fx: dict | None) -> tuple[float, float, 
     return tuple(tot)
 
 
-def render_email(main: list[dict], news: list[dict] | None = None, title: str = "", fx: dict | None = None,
-                 log_url: str = "") -> str:
-    news = news or []
-    hero = ""
-    tot = total_in_inr(main + news, fx) if fx else None
-    if tot:
-        start = tot[0] - tot[2]
-        hero = f"""
+FLAG = {"NSE": "🇮🇳", "US": "🇺🇸", "HK": "🇭🇰"}
+
+
+def _summary_table(main: list[dict], news: list[dict], fx: dict | None) -> str:
+    """Net result first, then a plain 'profit by country' table (rupees where a rate is known)."""
+    fx = dict(fx or {})
+    fx["INR"] = 1.0
+    td = f"padding:7px 4px;border-top:1px solid {LINE};font-size:13px"
+    rows, start_tot, now_tot, ok = [], 0.0, 0.0, True
+    for s in main:
+        cur, m = s.get("currency", ""), s["market"]
+        r = _num(fx.get(cur))
+        cap, eq = _num(s.get("starting_capital")) or 0, _num(s.get("equity")) or 0
+        pnl = eq - cap
+        in_inr = f"<div style='font-size:11px;color:{GREY}'>≈ {money(cap * r, 'INR', dec=0)}</div>" if r and cur != "INR" else ""
+        pnl_txt = money(pnl * r, "INR", sign=True, dec=0 if abs(pnl * r) >= 100 else 2) if r else money(pnl, cur, sign=True)
+        note = ""
+        if not s.get("positions") and not s.get("orders"):
+            note = f"<div style='font-size:11px;color:{GREY}'>not started yet</div>"
+        rows.append(f"<tr><td style='{td}'>{FLAG.get(m, '')} {_e(MARKET_NAME.get(m, m))}{note}</td>"
+                    f"<td align='right' style='{td}'>{money(cap, cur, dec=0)}{in_inr}</td>"
+                    f"<td align='right' style='{td}'>{money(eq, cur, dec=2 if eq < 100000 else 0)}</td>"
+                    f"<td align='right' style='{td};color:{_col(pnl)}'><b>{pnl_txt}</b>"
+                    f"<div style='font-size:11px'>{pct(pnl / cap if cap else 0)}</div></td></tr>")
+        if r:
+            start_tot += cap * r
+            now_tot += eq * r
+        else:
+            ok = False
+    net = now_tot - start_tot
+    news_net = None
+    if news:
+        nn = [((_num(x.get("equity")) or 0) - (_num(x.get("starting_capital")) or 0)) * (_num(fx.get(x.get("currency"))) or 0)
+              for x in news]
+        news_net = sum(nn)
+    total_row = ""
+    if ok and main:
+        total_row = (f"<tr><td style='{td};font-weight:700'>Total</td>"
+                     f"<td align='right' style='{td};font-weight:700'>{money(start_tot, 'INR', dec=0)}</td>"
+                     f"<td align='right' style='{td};font-weight:700'>{money(now_tot, 'INR', dec=0)}</td>"
+                     f"<td align='right' style='{td};font-weight:700;color:{_col(net)}'>{money(net, 'INR', sign=True, dec=0 if abs(net) >= 100 else 2)}"
+                     f"<div style='font-size:11px'>{pct(net / start_tot if start_tot else 0)}</div></td></tr>")
+    all_net = net + (news_net or 0)
+    hero_num = money(all_net, "INR", sign=True, dec=0 if abs(all_net) >= 100 else 2) if ok else "—"
+    news_line = ""
+    if news_net is not None:
+        news_line = (f"<div style='font-size:12px;color:#d1d5db;margin-top:2px'>Main bot {money(net, 'INR', sign=True, dec=0 if abs(net) >= 100 else 2)}"
+                     f" · News trader {money(news_net, 'INR', sign=True, dec=0 if abs(news_net) >= 100 else 2)}</div>")
+    rates = " · ".join(f"{SYM.get(c, c)}1 = ₹{v:.2f}" for c, v in fx.items() if c != "INR")
+    return f"""
 <tr><td style='padding:0 0 14px 0'>
  <table width='100%' cellpadding='0' cellspacing='0' style='background:{INK};border-radius:10px'>
   <tr><td style='padding:16px;color:#fff'>
-   <div style='font-size:12px;color:#9ca3af'>ALL POTS TOGETHER (in rupees)</div>
-   <div style='font-size:28px;font-weight:700;margin:2px 0'>{money(tot[0], 'INR')}</div>
-   <div style='font-size:14px'><b style='color:{"#4ade80" if tot[1] >= 0 else "#f87171"}'>{money(tot[1], 'INR', sign=True)}</b> today
-    · <b style='color:{"#4ade80" if tot[2] >= 0 else "#f87171"}'>{money(tot[2], 'INR', sign=True)} ({pct(tot[2] / start if start else 0)})</b> since start</div>
+   <div style='font-size:12px;color:#9ca3af'>NET PROFIT / LOSS SO FAR</div>
+   <div style='font-size:30px;font-weight:700;margin:2px 0;color:{"#4ade80" if all_net > 0 else "#f87171" if all_net < 0 else "#fff"}'>{hero_num}</div>
+   {news_line}
+  </td></tr></table></td></tr>
+<tr><td style='padding:0 0 14px 0'>
+ <table width='100%' cellpadding='0' cellspacing='0' style='background:#fff;border:1px solid {LINE};border-radius:10px'>
+  <tr><td style='padding:14px 16px 4px 16px;font-size:15px;font-weight:600;color:{INK}'>Profit by country <span style='font-weight:400;font-size:12px;color:{GREY}'>· main bot</span></td></tr>
+  <tr><td style='padding:0 12px 10px 12px'>
+   <table width='100%' cellpadding='0' cellspacing='0' style='color:{INK}'>
+    <tr><td style='font-size:11px;color:{GREY};padding:0 4px'>COUNTRY</td><td align='right' style='font-size:11px;color:{GREY};padding:0 4px'>STARTED</td>
+     <td align='right' style='font-size:11px;color:{GREY};padding:0 4px'>NOW</td><td align='right' style='font-size:11px;color:{GREY};padding:0 4px'>PROFIT / LOSS</td></tr>
+    {''.join(rows)}{total_row}
+   </table>
+   <div style='font-size:11px;color:{GREY};padding:6px 4px 0 4px'>{('Rupee totals at ' + rates) if rates else ''}</div>
   </td></tr></table></td></tr>"""
+
+
+def render_email(main: list[dict], news: list[dict] | None = None, title: str = "", fx: dict | None = None,
+                 log_url: str = "") -> str:
+    news = news or []
+    hero = _summary_table(main, news, fx)
     cards = "".join(_market_card(s) for s in main)
     link = (f"<a href='{_e(log_url)}' style='color:{GREY}'>Full daily log</a> · " if log_url else "")
     return f"""<!doctype html><html><body style='margin:0;padding:0;background:{BG}'>

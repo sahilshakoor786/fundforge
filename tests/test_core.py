@@ -561,6 +561,7 @@ def test_email_is_money_first():
           "day_pct": 0.05, "total_pnl": 10, "total_pct": 0.05, "bench_day_pct": None, "positions": [], "orders": []}
     h = render_email([s, us], [], "Day 1", {"USD": 92.0})
     assert "₹9,970.17" in h and "−₹29.83" in h and "ahead of the index by 0.35 pts" in h
+    assert "Profit by country" in h and "NET PROFIT / LOSS SO FAR" in h
     assert "Kotak Mahindra Bank" in h and "−₹3.84" in h and "news alarm" in h
     assert "<script" not in h and "<style" not in h                     # email clients strip these
     tot = total_in_inr([s, us], {"USD": 92.0})
@@ -581,3 +582,11 @@ def test_news_trader_locks_a_stock_after_two_losses(tmp_path, monkeypatch):
     monkeypatch.setattr(tr, "_price", lambda t: 100.0)
     tr.buy("US", {"ticker": "TSLA", "kind": "order_win", "headline": "Tesla wins order"})
     assert "TSLA" not in tr.brokers["US"].positions()
+
+
+def test_rupees_use_lakh_grouping():
+    from fundforge.email_report import money
+    assert money(146260, "INR", dec=0) == "₹1,46,260"
+    assert money(-26.77, "INR", sign=True) == "−₹26.77"
+    assert money(12345678.9, "INR", dec=2) == "₹1,23,45,678.90"
+    assert money(117800, "HKD", dec=0) == "HK$117,800"
