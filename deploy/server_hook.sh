@@ -107,6 +107,10 @@ fi
 if ! grep -q "strategy-lab v1" reports/strategy_lab.txt 2>/dev/null && ! pgrep -f "fundforge.*[s]trategy-lab" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG strategy-lab > reports/strategy_lab_log.txt 2>&1 &
 fi
+# Preview: what each market would buy now with the live settings (after every update, no orders).
+if ! pgrep -f "fundforge.*[p]review" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG preview > reports/preview_log.txt 2>&1 &
+fi
 # Look-ahead check (idea from freqtrade's lookahead-analysis): once, low priority.
 if ! grep -q "lookahead-check v1" reports/lookahead_check.txt 2>/dev/null && ! pgrep -f "[l]ookahead-check" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG lookahead-check > reports/lookahead_check_log.txt 2>&1 &
