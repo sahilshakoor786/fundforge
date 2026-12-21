@@ -32,3 +32,13 @@ news alarm, total in rupees. No lists of fixes. One phone alert with the same he
 ## Log doc
 Day blocks in the doc (container c1e43ce7-5f7d-4ed4-a79e-fc40c66875fe, node 2beff8c6-6267): keep them short too —
 the P&L table first.
+
+## Changes made Mon 21 Dec night (mention once in the Day 2 report)
+- India now picks by **momentum + trend filter** and Hong Kong by **momentum** (Hang Seng list), the
+  winners of the fair 2019-2026 head-to-head (reports/strategy_lab.txt). US keeps the AI model
+  (nothing beat holding the S&P 500 there). India and HK did one extra rebalance into the new picks
+  on Tue morning (HK 07:30 IST, India 09:45 IST). The email card shows "Picks by: ...".
+- Side tests with no money, shown in each card: momentum top 10, "jumpy stocks that rose most months"
+  (pattern-miner), and India's -2% index bounce (luck-check).
+- Small accounts can't buy the top momentum names that cost more per share/lot than a slot; the bot
+  takes the next affordable ones. Say so if asked why it holds cheaper names.
