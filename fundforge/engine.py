@@ -171,6 +171,36 @@ class Engine:
         except Exception:
             return None
 
+    def confirmed_bad_news(self, m: str, t: str, name: str, hours: float = 24) -> str | None:
+        """Before BUYING: is there confirmed bad news about this stock (same rules as the alarm)?
+        Returns a short reason, or None. (21 Dec: bought Bank of Maharashtra minutes after a fraud
+        headline and the alarm sold it 35 s later.)"""
+        from .events.classify import PRIMARY_SOURCES, classify
+        sc = self.cfg.get("news.shock_watch", {}) or {}
+        if not sc.get("enabled", False):
+            return None
+        kinds = set(sc.get("kinds", ["fraud_default", "mgmt_exit", "legal_trouble", "accident", "results_bad"]))
+        min_sources = int(sc.get("min_sources", 2))
+        now = datetime.now(timezone.utc)
+        try:
+            items = self.news.fetch(t, name, m, 1)
+        except Exception as e:
+            log.warning("pre-buy news check failed for %s: %s", t, e)
+            return None
+        by_kind: dict[str, list[dict]] = {}
+        for it in items:
+            if (now - it["published"]).total_seconds() / 3600 > hours:
+                continue
+            ev = classify(it["title"])
+            if ev and ev.direction < 0 and ev.kind in kinds:
+                by_kind.setdefault(ev.kind, []).append(it)
+        for kind, its in by_kind.items():
+            pubs = {str(i.get("source", "")).lower() for i in its}
+            primary = any(PRIMARY_SOURCES.search(f"{i.get('source', '')} {i.get('url', '')}") for i in its)
+            if len(pubs) >= min_sources or primary:
+                return f"{kind} ({len(pubs)} sources): {its[0]['title'][:100]}"
+        return None
+
     def job_shock(self) -> int:
         """Fast check (every few minutes) of the news about stocks we HOLD.
 
@@ -356,6 +386,14 @@ class Engine:
                 until = self.store.kv_get(f"shock_block:{m}:{t}")
                 if until and until >= day and held_q.get(t, 0) <= 0:
                     targets.pop(t, None)
+            from .data.universe import get_universe
+            names = get_universe(self.cfg.market(m)["universe"])
+            for t in [x for x in targets if held_q.get(x, 0) <= 0]:   # new buys: check today's news first
+                why = self.confirmed_bad_news(m, t, names.get(t, t))
+                if why:
+                    targets.pop(t, None)
+                    self.store.alert("INFO", f"skipped buying {t}: fresh bad news {why}", m)
+                    log.info("skipped buying %s %s: fresh bad news %s", m, t, why)
         tickers = sorted(set(targets) | set(held_q))
         prices = b.quotes(tickers) if tickers else {}
         if len(prices) < len(tickers):

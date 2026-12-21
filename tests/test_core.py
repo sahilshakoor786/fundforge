@@ -497,3 +497,21 @@ def test_forced_rebalance_runs_once_per_id(tmp_path):
     assert "rebalance:NSE" in names
     eng.store.kv_set("forced_rebalance:NSE", "fix-1")
     assert "rebalance:NSE" not in [n for n, _ in eng.due_jobs(now)]
+
+
+def test_no_buy_into_fresh_confirmed_bad_news(tmp_path, monkeypatch):
+    from datetime import datetime as _dt, timezone as _tz
+    from fundforge.engine import Engine
+    cfg = Config.load("config/paper_3day.yaml", overrides={
+        "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
+        "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"}})
+    eng = Engine(cfg)
+    now = _dt.now(_tz.utc)
+    bad = [{"title": "XYZ Bank hit by Rs 92 crore fraud, shares slide", "source": s, "url": "", "published": now}
+           for s in ("moneycontrol", "economic times")]
+    monkeypatch.setattr(eng.news, "fetch", lambda t, n, m, d: bad if t == "BAD.NS" else
+                        [{"title": "XYZ wins order", "source": "et", "url": "", "published": now}])
+    assert eng.confirmed_bad_news("NSE", "BAD.NS", "XYZ Bank")
+    assert eng.confirmed_bad_news("NSE", "OK.NS", "XYZ") is None
+    monkeypatch.setattr(eng.news, "fetch", lambda t, n, m, d: bad[:1])          # one source only: not confirmed
+    assert eng.confirmed_bad_news("NSE", "BAD.NS", "XYZ Bank") is None
