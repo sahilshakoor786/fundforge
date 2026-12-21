@@ -85,7 +85,7 @@ if ! grep -q "universe-lab v1" reports/universe_lab.txt 2>/dev/null && ! pgrep -
   nohup bash -c 'while pgrep -f "[m] fundforge -c config/paper_3day.yaml model-lab" >/dev/null; do sleep 30; done; sudo -u fundforge nice -n 15 .venv/bin/python -m fundforge -c config/paper_3day.yaml universe-lab > reports/universe_lab_log.txt 2>&1' >/dev/null 2>&1 &
 fi
 # Pattern lab: published stock-market patterns tested on ~10 years (once per version, low priority).
-PLV="pattern-lab v2"
+PLV="pattern-lab v3"
 if ! grep -q "$PLV" reports/pattern_lab.txt 2>/dev/null; then
   if ! grep -q "$PLV" reports/pattern_lab_running.txt 2>/dev/null; then
     pkill -f "fundforge.*[p]attern-lab" ; sleep 2          # an older version still running: replace it

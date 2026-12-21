@@ -187,9 +187,15 @@ class EventTrader:
         from ..data.universe import UNIVERSES
         from .news_model import MARKET_UNIVERSE
         name = UNIVERSES[MARKET_UNIVERSE[m]].get(e["ticker"], "")
-        words = [w for w in re.findall(r"[a-z0-9&]+", name.lower()) if len(w) >= 3 and w not in self.GENERIC]
+        words = [w for w in re.findall(r"[a-z0-9&]+", name.lower()) if len(w) >= 3 and w not in self.GENERIC][:2]
         text = str(e.get("headline", "")).lower()
-        return any(re.search(rf"\b{re.escape(w)}\b", text) for w in words[:2])
+        tokens = re.findall(r"[a-z0-9&]+", text)
+        # the company must be the SUBJECT: named in the first 4 words ("Carnival target raised by
+        # Goldman Sachs" is news about Carnival, not Goldman), or tagged by its ticker anywhere
+        if any(w in tokens[:4] for w in words):
+            return True
+        tick = e["ticker"].split(".")[0].lower()
+        return bool(re.search(rf"(\(|\$|nasdaq:\s*|nyse:\s*){re.escape(tick)}\b", text))
 
     def unproven_ok(self, m: str, e: dict) -> tuple[bool, str]:
         """With an unproven model, act only on a real positive business event about the company itself."""

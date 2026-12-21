@@ -36,8 +36,11 @@ from ..config import Config
 from ..pipeline import Pipeline
 from .metrics import deflated_sharpe, max_drawdown
 
-VERSION = "pattern-lab v2"
-UNIVERSE = {"NSE": "nse_200", "US": "us_500", "HK": "hk_hsi"}
+VERSION = "pattern-lab v3"
+UNIVERSE = {"NSE": "nse_200", "US": "us_500_history", "HK": "hk_hsi"}
+# No free list of past NIFTY 200 / Hang Seng members exists, so there each month only the N most-traded
+# stocks AT THAT TIME may be picked (a stock that was tiny then and big now can't be bought early).
+TOP_BY_TURNOVER = {"NSE": 120, "HK": 50}
 COST_PER_SIDE = {"NSE": 0.0022, "US": 0.0010, "HK": 0.0030}   # fees + taxes + slippage per buy or sell
 PATTERNS = ["momentum_12_1", "momentum_nse", "near_52w_high", "low_volatility", "low_beta", "low_max",
             "reversal_1m", "same_month", "momentum_lowvol", "news_gap_drift"]
@@ -190,13 +193,18 @@ def cmd_pattern_lab(cfg: Config, args) -> None:
     rows = []
     L = [f"=== {VERSION} ===",
          "Each pattern is a fixed rule from published research: rank stocks at each month-end, hold the top 10",
-         "equally for a month, pay real costs, compare with holding the index. ~10 years of real prices.",
-         "Rule set before the results: switch a pattern on only if it beat the index after costs in BOTH halves",
-         f"of the period AND its deflated Sharpe above the index is >= 0.60 ({n_trials} pattern x market tries counted).",
-         "Stock lists are today's members (NIFTY 200, S&P 500, Hang Seng), which flatters old results a little.", ""]
+         "equally for a month, pay real costs. ~10 years of real prices.",
+         "Switched on only if, after costs, it beat (1) the index and (2) holding all the same stocks equally",
+         f"('same stk') in BOTH halves, and (3) deflated Sharpe vs 'same stk' >= 0.60 ({n_trials} tries counted).",
+         "US: real past S&P 500 members on each date (incl. ones that later left). NSE/HK: today's list, but each",
+         "month only the most-traded stocks at that time can be picked (no free list of past members).", ""]
     for m in markets:
         c2 = Config(dict(cfg.data), cfg.path)
-        c2.set(f"markets.{m}.universe", UNIVERSE[m])
+        if UNIVERSE[m] == "us_500_history":
+            from ..data.universe import sp500_ever
+            c2.set(f"markets.{m}.universe", sp500_ever("2015-06-01"))
+        else:
+            c2.set(f"markets.{m}.universe", UNIVERSE[m])
         c2.set("data.history_years", int(getattr(args, "years", 11)))   # ~10 years after the 1-year warm-up
         pipe = Pipeline(c2)
         _, panel, bench, _ = pipe.load_prices(m)
@@ -206,6 +214,11 @@ def cmd_pattern_lab(cfg: Config, args) -> None:
         mc = c2.market(m)
         turnover = (panel["close"] * panel["volume"]).rolling(20, min_periods=15).mean()
         elig = (turnover >= float(mc.get("min_avg_turnover", 0))) & (panel["close"] >= float(mc.get("min_price", 0)))
+        if UNIVERSE[m] == "us_500_history":
+            from ..data.universe import sp500_member_mask
+            elig &= sp500_member_mask(panel["close"].index, panel["close"].columns)
+        if m in TOP_BY_TURNOVER:
+            elig &= turnover.rank(axis=1, ascending=False) <= TOP_BY_TURNOVER[m]
         sc = scores(panel, bench)
         bench_r = bench.pct_change(fill_method=None).fillna(0.0)
         dr = panel["close"].pct_change(fill_method=None)

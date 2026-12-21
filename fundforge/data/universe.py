@@ -162,3 +162,63 @@ _SECTOR_LISTS = {
     "real_estate": "0016.HK",
 }
 SECTORS = {t: sec for sec, tickers in _SECTOR_LISTS.items() for t in tickers.split()}
+
+
+# ---------------------------------------------------------------- point-in-time S&P 500 membership
+# Using only TODAY's index members to test old years flatters every strategy: it quietly includes
+# companies that joined the index only after their price had already soared. This file lists when
+# each company joined and left the S&P 500 (fja05680/sp500 on GitHub), so a test on date d can use
+# only the companies that were really in the index on d - including many that later fell out.
+SP500_HISTORY_URL = "https://raw.githubusercontent.com/fja05680/sp500/master/sp500_ticker_start_end.csv"
+# old ticker(s) of today's members whose symbol changed (Yahoo keeps the history under the new one)
+SP500_RENAMES = {"META": ["FB"], "ELV": ["ANTM"], "FISV": ["FI"], "FI": ["FISV"], "WTW": ["WLTW"],
+                 "RTX": ["UTX"], "COR": ["ABC"], "RVTY": ["PKI"], "CPAY": ["FLT"], "DINO": ["HFC"],
+                 "BALL": ["BLL"], "FBIN": ["FBHS"], "GEN": ["NLOK"], "DOC": ["PEAK"], "DAY": ["CDAY"],
+                 "PSKY": ["PARA", "VIAC", "CBS"], "WBD": ["DISCA"], "BKR": ["BHGE"], "LH": ["LH"]}
+
+
+def sp500_history(data_dir: str = "data") -> "pd.DataFrame":
+    import time
+    from pathlib import Path
+
+    import pandas as pd
+    p = Path(data_dir) / "sp500_start_end.csv"
+    if not p.exists() or time.time() - p.stat().st_mtime > 30 * 86400:
+        import requests
+        try:
+            r = requests.get(SP500_HISTORY_URL, timeout=30)
+            if r.status_code == 200 and r.text.startswith("ticker"):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(r.text)
+        except Exception:
+            pass
+    df = pd.read_csv(p)
+    df["ticker"] = df["ticker"].astype(str).str.strip().str.replace(".", "-", regex=False)
+    df["start_date"] = pd.to_datetime(df["start_date"])
+    df["end_date"] = pd.to_datetime(df["end_date"])
+    return df
+
+
+def sp500_ever(since: str, data_dir: str = "data") -> dict[str, str]:
+    """Every company in the S&P 500 at any time since `since` (today's list plus those that left)."""
+    import pandas as pd
+    h = sp500_history(data_dir)
+    keep = h[(h["end_date"].isna()) | (h["end_date"] >= pd.Timestamp(since))]
+    out = {t: (str(c) if isinstance(c, str) and c else t) for t, c in zip(keep["ticker"], keep["company"])}
+    cur = dynamic_universe("us_500", data_dir)
+    out.update(cur)
+    return out
+
+
+def sp500_member_mask(index, columns, data_dir: str = "data"):
+    """True where ticker was in the S&P 500 on that day (old symbols of renamed companies count)."""
+    import pandas as pd
+    h = sp500_history(data_dir)
+    mask = pd.DataFrame(False, index=index, columns=columns)
+    for t in columns:
+        names = [t] + SP500_RENAMES.get(t, [])
+        rows = h[h["ticker"].isin(names)]
+        for s, e in zip(rows["start_date"], rows["end_date"]):
+            e = pd.Timestamp.max if pd.isna(e) else e
+            mask.loc[(mask.index >= s) & (mask.index < e), t] = True
+    return mask

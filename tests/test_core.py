@@ -459,6 +459,11 @@ def test_unproven_model_only_acts_on_real_news_about_the_company(tmp_path):
     assert ok("US", "LLY", "approval", 1, "Eli Lilly wins FDA approval for new drug")
     assert not ok("US", "MSFT", "legal_trouble", -1, "Publishers sue Microsoft")                   # bad news
     assert ok("US", "XOM", "panic_dip", 1, "fell 18% vs the index")
+    # the company must be the subject, not a bank or shop mentioned in someone else's news
+    assert not ok("US", "GS", "upgrade", 1, "Carnival stock price target raised to $40 by Goldman Sachs on strong results")
+    assert not ok("US", "WMT", "partnership", 1, "SellCord Partners with Vibe.co to Bring Connected TV Advertising to Walmart Brands")
+    assert ok("US", "NVDA", "mgmt_return", 1, "NVIDIA Stock Price Rises 12.50% Since Jensen Huang's Return as CEO")
+    assert ok("US", "AMD", "contract", 1, "Pentagon picks chip maker (NASDAQ: AMD) for new deal")
     tr._model = {"pass": True}
     assert ok("US", "TSLA", "news", 0, "anything")              # a model that passed is trusted as is
 
@@ -675,3 +680,21 @@ def test_price_cache_fetches_older_years_once(tmp_path, monkeypatch):
     assert got["AAA"].index[0] <= pd.Timestamp("2015-12-21")
     p.history(["AAA"], date(2015, 12, 18), end)                 # already filled: no new download
     assert len(calls) == 2
+
+
+def test_sp500_membership_uses_join_and_leave_dates(tmp_path):
+    import pandas as pd
+    from fundforge.data.universe import sp500_member_mask
+    (tmp_path / "sp500_start_end.csv").write_text(
+        "ticker,company,start_date,end_date\n"
+        "SMCI,,2024-03-18,\n"
+        "FB,,2013-12-23,2022-06-09\nMETA,,2022-06-09,\n"
+        "OLD,,2010-01-04,2019-05-01\nBRK.B,,2010-02-16,\n")
+    import os, time
+    os.utime(tmp_path / "sp500_start_end.csv", (time.time(), time.time()))
+    idx = pd.bdate_range("2018-01-01", "2026-12-18")
+    m = sp500_member_mask(idx, ["SMCI", "META", "OLD", "BRK-B"], data_dir=str(tmp_path))
+    assert not m.loc["2023-06-01", "SMCI"] and m.loc["2024-06-03", "SMCI"]     # only after it joined
+    assert m.loc["2018-06-01", "META"] and m.loc["2026-12-01", "META"]          # old ticker FB counts
+    assert m.loc["2018-06-01", "OLD"] and not m.loc["2020-06-01", "OLD"]        # left in 2019
+    assert m.loc["2020-06-01", "BRK-B"]
