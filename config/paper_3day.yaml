@@ -224,3 +224,9 @@ events:
       max_up_today: 0.08
       cost_bps_per_side: 20
       slippage_bps: 10
+
+# Side test, no money: track the momentum pattern (the only published pattern that held up in
+# pattern-lab, though not strongly enough to trade) next to the bot, to build a live record.
+pattern_shadow:
+  pattern: momentum_nse
+  markets: [NSE, US, HK]

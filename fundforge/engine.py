@@ -325,6 +325,47 @@ class Engine:
             self._states[m] = self.pipe.build(m)
         return self._states[m]
 
+    def pattern_shadow(self, m: str, state: MarketState) -> dict | None:
+        """Side test, no trades: equal money in the pattern's top 10 picks from the day it started,
+        so the pattern's live record can be compared with the bot's. Picks refresh each new month."""
+        sh = self.cfg.get("pattern_shadow", {}) or {}
+        pat = sh.get("pattern")
+        if not pat or m not in sh.get("markets", []):
+            return None
+        from .backtest.pattern_lab import COST_PER_SIDE, TOP_BY_TURNOVER
+        from .backtest.pattern_lab import scores as pattern_scores
+        d = state.dates[-1]
+        close = state.panel["close"].iloc[-1]
+        key = f"shadow:{m}:{pat}"
+        rec = self.store.kv_get(key) or {}
+        cost = COST_PER_SIDE.get(m, 0.002)
+        if not rec or rec.get("month") != f"{d.year}-{d.month:02d}":
+            sc = pattern_scores(state.panel, state.bench, only={pat})[pat].iloc[-1]
+            elig = state.eligible.iloc[-1].reindex(sc.index).fillna(False).astype(bool)
+            if m in TOP_BY_TURNOVER:
+                tov = (state.panel["close"] * state.panel["volume"]).rolling(20, min_periods=15).mean().iloc[-1]
+                elig &= tov.rank(ascending=False).reindex(sc.index) <= TOP_BY_TURNOVER[m]
+            excl = {x.upper() for x in self.cfg.get("risk.exclusions", [])}
+            sc = sc[elig].dropna()
+            sc = sc[[t for t in sc.index if t.upper() not in excl]]
+            picks = list(sc.nlargest(10).index)
+            # carry the value earned so far into the new month's picks
+            growth = float(rec.get("growth", 1.0)) * (1 + self._shadow_ret(rec, close)) if rec else 1.0
+            rec = {"pattern": pat, "since": rec.get("since", str(d.date())), "month": f"{d.year}-{d.month:02d}",
+                   "growth": growth * (1 - cost), "entry": {t: float(close[t]) for t in picks},
+                   "bench_start": rec.get("bench_start", float(state.bench.iloc[-1]))}
+            self.store.kv_set(key, rec)
+        total = float(rec["growth"]) * (1 + self._shadow_ret(rec, close)) - 1
+        bench = float(state.bench.iloc[-1]) / float(rec["bench_start"]) - 1
+        return {"pattern": pat, "since": rec["since"], "return_pct": total, "index_pct": bench,
+                "picks": list(rec["entry"])}
+
+    @staticmethod
+    def _shadow_ret(rec: dict, close: pd.Series) -> float:
+        r = [float(close.get(t)) / p - 1 for t, p in (rec.get("entry") or {}).items()
+             if p and close.get(t) == close.get(t)]
+        return float(np.mean(r)) if r else 0.0
+
     def job_daily(self, m: str) -> dict:
         state = self._state(m)
         d = state.dates[-1]
@@ -352,6 +393,12 @@ class Engine:
         self.write_report()
         summary = self.summary(m, state)
         summary["fx_to_inr"] = self.fx_to_inr()
+        try:
+            shadow = self.pattern_shadow(m, state)
+            if shadow:
+                summary["pattern_shadow"] = shadow
+        except Exception:
+            log.exception("pattern side test failed")
         self.store.kv_set(f"summary:{m}:{d.date()}", summary)
         if not self.sim_date:
             from .daily_report import render_html, render_text, to_json

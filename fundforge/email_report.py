@@ -137,7 +137,18 @@ def _market_card(s: dict) -> str:
     {holdings}
    </table></td></tr>
   {f"<tr><td style='padding:0 16px 12px 16px'><div style='font-size:11px;color:{GREY};margin-bottom:2px'>TRADES</div>{''.join(trades)}</td></tr>" if trades else ""}
+  {_shadow_row(s)}
  </table></td></tr>"""
+
+
+def _shadow_row(s: dict) -> str:
+    sh = s.get("pattern_shadow") or {}
+    if not sh:
+        return ""
+    return (f"<tr><td style='padding:0 16px 12px 16px;font-size:12px;color:{GREY}'>Side test, no money: "
+            f"momentum pattern's top 10 since {_e(sh.get('since'))} "
+            f"<b style='color:{_col(sh.get('return_pct'))}'>{pct(sh.get('return_pct'))}</b> "
+            f"(index {pct(sh.get('index_pct'))})</td></tr>")
 
 
 def _news_rows(news: list[dict]) -> str:

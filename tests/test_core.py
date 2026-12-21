@@ -698,3 +698,23 @@ def test_sp500_membership_uses_join_and_leave_dates(tmp_path):
     assert m.loc["2018-06-01", "META"] and m.loc["2026-12-01", "META"]          # old ticker FB counts
     assert m.loc["2018-06-01", "OLD"] and not m.loc["2020-06-01", "OLD"]        # left in 2019
     assert m.loc["2020-06-01", "BRK-B"]
+
+
+def test_pattern_side_test_tracks_top10_without_trading(tmp_path):
+    import types
+    from fundforge.engine import Engine
+    from fundforge.pipeline import Pipeline
+    from fundforge.storage import Store
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"},
+                                                           "db_path": str(tmp_path / "s.db")})
+    cfg.set("markets.NSE.universe", "nse_large")
+    st = Pipeline(cfg).build("NSE")
+    fake = types.SimpleNamespace(cfg=cfg, store=Store(str(tmp_path / "s.db")), _shadow_ret=Engine._shadow_ret)
+    out = Engine.pattern_shadow(fake, "NSE", st)
+    assert out and len(out["picks"]) == 10 and out["pattern"] == "momentum_nse"
+    assert abs(out["return_pct"] - (-0.0022)) < 1e-9          # day one: only the entry cost
+    assert not any("JSW" in t for t in out["picks"])
+    # next day prices of the picks rise 10% -> side test shows about +10%
+    st.panel["close"].loc[st.panel["close"].index[-1], out["picks"]] *= 1.10
+    out2 = Engine.pattern_shadow(fake, "NSE", st)
+    assert 0.09 < out2["return_pct"] < 0.10 and out2["picks"] == out["picks"]
