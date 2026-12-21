@@ -196,6 +196,9 @@ def main(argv=None) -> None:
     p.add_argument("--fx", default="", help='e.g. {"USD": 90.1, "HKD": 11.6}')
     p.add_argument("--log-url", default="")
     p.add_argument("--out", default="reports/email.html")
+    p = sub.add_parser("luck-check", help="which parts of daily moves repeat and which are chance")
+    p.add_argument("--out", default="reports/luck_check.txt")
+    p.add_argument("--years", type=int, default=11)
     p = sub.add_parser("pattern-miner", help="search ~1,200 new rules on 2016-21, test the best on 2022-26")
     p.add_argument("--out", default="reports/pattern_miner.txt")
     p.add_argument("--years", type=int, default=11)
@@ -237,6 +240,9 @@ def main(argv=None) -> None:
     if args.cmd == "email-render":
         from .email_report import cmd_email_render
         return cmd_email_render(cfg, args)
+    if args.cmd == "luck-check":
+        from .backtest.luck_check import cmd_luck_check
+        return cmd_luck_check(cfg, args)
     if args.cmd == "pattern-miner":
         from .backtest.pattern_miner import cmd_pattern_miner
         return cmd_pattern_miner(cfg, args)

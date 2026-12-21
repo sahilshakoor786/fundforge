@@ -765,3 +765,18 @@ def test_mined_rule_side_test_and_email_lines(tmp_path):
     assert all(len(x["picks"]) == 10 for x in out)
     html = _shadow_row({"pattern_shadow": out})
     assert "Momentum" in html and "Jumpy stocks that rose most months" in html
+
+
+def test_luck_check_sees_size_clustering_but_not_direction():
+    import numpy as np, pandas as pd
+    from fundforge.backtest.luck_check import index_checks
+    rng = np.random.default_rng(9)
+    n = 2700
+    vol = np.empty(n); vol[0] = 0.01
+    for i in range(1, n):                      # calm and jumpy spells, but direction is a coin flip
+        vol[i] = 0.002 + 0.9 * vol[i - 1] + 0.08 * abs(rng.normal(0, vol[i - 1]))
+    r = pd.Series(rng.normal(0, 1, n) * vol, index=pd.bdate_range("2016-01-01", periods=n))
+    out = "\n".join(index_checks(r))
+    line = lambda key: next(l for l in out.splitlines() if key in l)
+    assert "chance" in line("today's direction")
+    assert "REAL" in line("today's SIZE")
