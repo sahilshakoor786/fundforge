@@ -635,3 +635,19 @@ def test_same_month_score_looks_at_next_month():
     assert sc.loc[jan_end_2023, "A"] > sc.loc[jan_end_2023, "B"]
     mar_end_2023 = idx[(idx.year == 2023) & (idx.month == 3)][-1]
     assert abs(sc.loc[mar_end_2023, "A"] - sc.loc[mar_end_2023, "B"]) < 1e-9
+
+
+def test_pattern_scores_only_matches_full():
+    import numpy as np, pandas as pd
+    from fundforge.backtest import pattern_lab as pl
+    idx = pd.bdate_range("2018-01-01", periods=400)
+    rng = np.random.default_rng(3)
+    close = pd.DataFrame(100 * np.cumprod(1 + rng.normal(0, 0.01, (400, 8)), axis=0), index=idx,
+                         columns=list("ABCDEFGH"))
+    panel = {"close": close, "open": close, "high": close, "low": close, "volume": close * 0 + 1e6}
+    bench = close.mean(axis=1)
+    full = pl.scores(panel, bench)
+    for k in ("momentum_lowvol", "same_month", "low_beta"):
+        one = pl.scores(panel, bench, only={k})
+        assert set(one) == {k}
+        pd.testing.assert_frame_equal(one[k], full[k])

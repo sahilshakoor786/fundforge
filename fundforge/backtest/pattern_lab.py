@@ -45,38 +45,59 @@ def _zs(df: pd.DataFrame) -> pd.DataFrame:
     return df.sub(df.mean(axis=1), axis=0).div(df.std(axis=1).replace(0, np.nan), axis=0)
 
 
-def scores(panel: dict, bench: pd.Series) -> dict[str, pd.DataFrame]:
-    """Higher = more wanted. Every score on day d uses data up to day d only."""
+def scores(panel: dict, bench: pd.Series, only: set[str] | None = None) -> dict[str, pd.DataFrame]:
+    """Higher = more wanted. Every score on day d uses data up to day d only.
+    `only`: compute just these patterns (the live bot needs one)."""
+    if only:
+        need = set(only)
+        if "momentum_lowvol" in need:
+            need |= {"momentum_nse", "low_volatility"}
+        full = _scores(panel, bench, need)
+        return {k: v for k, v in full.items() if k in only}
+    return _scores(panel, bench, set(PATTERNS))
+
+
+def _scores(panel: dict, bench: pd.Series, need: set[str]) -> dict[str, pd.DataFrame]:
     c, o, v = panel["close"], panel["open"], panel["volume"]
     r = c.pct_change(fill_method=None)
     vol252 = r.rolling(252, min_periods=200).std()
     out: dict[str, pd.DataFrame] = {}
-    out["momentum_12_1"] = c.shift(21) / c.shift(252) - 1
+    if "momentum_12_1" in need:
+        out["momentum_12_1"] = c.shift(21) / c.shift(252) - 1
     m6, m12 = c / c.shift(126) - 1, c / c.shift(252) - 1
-    out["momentum_nse"] = (_zs(m6 / vol252) + _zs(m12 / vol252)) / 2
-    out["near_52w_high"] = c / c.rolling(252, min_periods=200).max()
-    out["low_volatility"] = -vol252
-    br = bench.pct_change(fill_method=None)
-    cov = r.rolling(252, min_periods=200).cov(br)
-    out["low_beta"] = -(cov.div(br.rolling(252, min_periods=200).var(), axis=0))
-    out["low_max"] = -r.rolling(21, min_periods=15).apply(lambda x: np.sort(x)[-5:].mean(), raw=True)
-    out["reversal_1m"] = -(c / c.shift(21) - 1)
-    # same calendar month in past years, ranked on each month's last TRADING day
-    me = c.index[_month_ends(c.index)]
-    mret = c.loc[me].pct_change(fill_method=None)
-    same = pd.DataFrame(np.nan, index=me, columns=c.columns)
-    for i, d in enumerate(me):
-        nxt = d.month % 12 + 1                              # the month we are about to hold
-        past = mret.iloc[:i + 1]
-        past = past[past.index.month == nxt]
-        if len(past):
-            same.iloc[i] = past.mean().values
-    out["same_month"] = same.reindex(c.index).ffill()
-    out["momentum_lowvol"] = (_zs(out["momentum_nse"]) + _zs(out["low_volatility"])) / 2
-    gap = o / c.shift(1) - 1
-    vratio = v / v.rolling(60, min_periods=40).median()
-    event = (gap.where((gap > 0.04) & (vratio > 3)))
-    out["news_gap_drift"] = event.rolling(21, min_periods=1).max()
+    if "momentum_nse" in need:
+        out["momentum_nse"] = (_zs(m6 / vol252) + _zs(m12 / vol252)) / 2
+    if "near_52w_high" in need:
+        out["near_52w_high"] = c / c.rolling(252, min_periods=200).max()
+    if "low_volatility" in need:
+        out["low_volatility"] = -vol252
+    if "low_beta" in need:
+        br = bench.pct_change(fill_method=None)
+        cov = r.rolling(252, min_periods=200).cov(br)
+        out["low_beta"] = -(cov.div(br.rolling(252, min_periods=200).var(), axis=0))
+    if "low_max" in need:
+        out["low_max"] = -r.rolling(21, min_periods=15).apply(lambda x: np.sort(x)[-5:].mean(), raw=True)
+    if "reversal_1m" in need:
+        out["reversal_1m"] = -(c / c.shift(21) - 1)
+    if "same_month" in need:
+        # same calendar month in past years, ranked on each month's last TRADING day
+        me = c.index[_month_ends(c.index)]
+        mret = c.loc[me].pct_change(fill_method=None)
+        same = pd.DataFrame(np.nan, index=me, columns=c.columns)
+        for i, d in enumerate(me):
+            nxt = d.month % 12 + 1                              # the month we are about to hold
+            past = mret.iloc[:i + 1]
+            past = past[past.index.month == nxt]
+            if len(past):
+                same.iloc[i] = past.mean().values
+        out["same_month"] = same.reindex(c.index).ffill()
+    if "momentum_lowvol" in need:
+        out["momentum_lowvol"] = (_zs(out["momentum_nse"]) + _zs(out["low_volatility"])) / 2
+    if "news_gap_drift" in need:
+        gap = o / c.shift(1) - 1
+        vratio = v / v.rolling(60, min_periods=40).median()
+        event = (gap.where((gap > 0.04) & (vratio > 3)))
+        out["news_gap_drift"] = event.rolling(21, min_periods=1).max()
     return out
 
 

@@ -134,6 +134,12 @@ class Engine:
         return mdl
 
     def scores_now(self, m: str, state: MarketState, mdl: CrossSectionalRanker) -> tuple[pd.Timestamp, pd.Series]:
+        from .pipeline import strategy_cfg
+        pat = strategy_cfg(self.cfg, m).get("pattern")
+        if pat:   # a research pattern that passed pattern-lab picks the stocks instead of the model
+            from .backtest.pattern_lab import scores as pattern_scores
+            sc = pattern_scores(state.panel, state.bench, only={pat})[pat]
+            return state.dates[-1], sc.iloc[-1].dropna().rank(pct=True)
         smooth = int(self.cfg.get("strategy.score_smoothing_days", 5))
         d_lvl = state.X.index.get_level_values(0)
         recent = state.dates[-smooth:]
