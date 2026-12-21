@@ -20,7 +20,7 @@ import pandas as pd
 from ..config import Config
 from .pattern_lab import market_data
 
-VERSION = "luck-check v1"
+VERSION = "luck-check v2"
 
 
 def _corr_lag(x: pd.Series) -> tuple[float, int]:
@@ -32,6 +32,24 @@ def _corr_lag(x: pd.Series) -> tuple[float, int]:
 def _verdict(stat: float, se: float) -> str:
     z = stat / se if se > 0 else 0.0
     return ("REAL pattern" if abs(z) >= 2 else "chance (no pattern)") + f"  [{z:+.1f} x chance]"
+
+
+def bounce_halves(r: pd.Series, drop: float = -0.02, cost: float = 0.001) -> str:
+    """Buy the index at the close of a -2% day, sell at the next close, in each half of the years
+    separately, after a round-trip cost. A real pattern should hold in BOTH halves."""
+    r = r.dropna()
+    mid = r.index[len(r) // 2]
+    out = []
+    for name, part in (("first half", r[r.index < mid]), ("second half", r[r.index >= mid])):
+        nx = part.shift(-1)[part < drop].dropna()
+        if len(nx) < 10:
+            out.append(f"{name}: too few ({len(nx)})")
+            continue
+        net = nx - cost
+        z = net.mean() / (part.std() / math.sqrt(len(nx)))
+        out.append(f"{name} {part.index[0].year}-{part.index[-1].year}: {len(nx)} times, next day "
+                   f"{net.mean() * 100:+.2f}% after cost, up {(nx > 0).mean() * 100:.0f}% of times [{z:+.1f}x chance]")
+    return "bounce by halves -> " + " | ".join(out)
 
 
 def index_checks(r: pd.Series) -> list[str]:
@@ -63,6 +81,7 @@ def index_checks(r: pd.Series) -> list[str]:
         L.append(f"  after a -2% day ({len(nx)} times): next day average {nx.mean() * 100:+.2f}% vs normal "
                  f"{r.mean() * 100:+.2f}%  -> " + _verdict(nx.mean() - r.mean(), r.std() / math.sqrt(len(nx))))
         L.append(f"     ...but the next day's swing is {nx.abs().mean() / r.abs().mean():.1f}x a normal day's (risk stays high)")
+        L.append("     " + bounce_halves(r))
     wd = r.groupby(r.index.dayofweek)
     names = "Mon Tue Wed Thu Fri".split()
     best = max(wd.groups, key=lambda d: wd.get_group(d).mean())

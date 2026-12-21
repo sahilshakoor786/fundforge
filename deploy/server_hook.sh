@@ -100,7 +100,7 @@ if ! grep -q "pattern-miner v1" reports/pattern_miner.txt 2>/dev/null && ! pgrep
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG pattern-miner > reports/pattern_miner_log.txt 2>&1 &
 fi
 # Luck check: which parts of daily moves repeat and which are chance (once, low priority).
-if ! grep -q "luck-check v1" reports/luck_check.txt 2>/dev/null && ! pgrep -f "fundforge.*[l]uck-check" >/dev/null; then
+if ! grep -q "luck-check v2" reports/luck_check.txt 2>/dev/null && ! pgrep -f "fundforge.*[l]uck-check" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG luck-check > reports/luck_check_log.txt 2>&1 &
 fi
 # Look-ahead check (idea from freqtrade's lookahead-analysis): once, low priority.
