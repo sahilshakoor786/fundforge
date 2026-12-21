@@ -141,14 +141,21 @@ def _market_card(s: dict) -> str:
  </table></td></tr>"""
 
 
+SHADOW_NAME = {"momentum_nse": "Momentum (steady risers)", "vol252+consist12": "Jumpy stocks that rose most months"}
+
+
 def _shadow_row(s: dict) -> str:
-    sh = s.get("pattern_shadow") or {}
+    sh = s.get("pattern_shadow") or []
+    if isinstance(sh, dict):
+        sh = [sh]
     if not sh:
         return ""
-    return (f"<tr><td style='padding:0 16px 12px 16px;font-size:12px;color:{GREY}'>Side test, no money: "
-            f"momentum pattern's top 10 since {_e(sh.get('since'))} "
-            f"<b style='color:{_col(sh.get('return_pct'))}'>{pct(sh.get('return_pct'))}</b> "
-            f"(index {pct(sh.get('index_pct'))})</td></tr>")
+    lines = "".join(
+        f"<div>{_e(SHADOW_NAME.get(x.get('pattern'), x.get('pattern')))}: top 10 since {_e(x.get('since'))} "
+        f"<b style='color:{_col(x.get('return_pct'))}'>{pct(x.get('return_pct'))}</b> "
+        f"(index {pct(x.get('index_pct'))})</div>" for x in sh)
+    return (f"<tr><td style='padding:0 16px 12px 16px;font-size:12px;color:{GREY}'>"
+            f"<div style='font-size:11px;margin-bottom:2px'>SIDE TESTS, NO MONEY</div>{lines}</td></tr>")
 
 
 def _news_rows(news: list[dict]) -> str:

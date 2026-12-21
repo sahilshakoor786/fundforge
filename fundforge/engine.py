@@ -329,10 +329,14 @@ class Engine:
         """Side test, no trades: equal money in the pattern's top 10 picks from the day it started,
         so the pattern's live record can be compared with the bot's. Picks refresh each new month."""
         sh = self.cfg.get("pattern_shadow", {}) or {}
-        pat = sh.get("pattern")
-        if not pat or m not in sh.get("markets", []):
+        pats = list(sh.get("patterns") or ([sh["pattern"]] if sh.get("pattern") else []))
+        if not pats or m not in sh.get("markets", []):
             return None
-        from .backtest.pattern_lab import COST_PER_SIDE, TOP_BY_TURNOVER
+        out = [r for r in (self._one_shadow(m, state, p) for p in pats) if r]
+        return out[0] if len(out) == 1 else (out or None)
+
+    def _one_shadow(self, m: str, state: MarketState, pat: str) -> dict | None:
+        from .backtest.pattern_lab import COST_PER_SIDE, PATTERNS, TOP_BY_TURNOVER
         from .backtest.pattern_lab import scores as pattern_scores
         d = state.dates[-1]
         close = state.panel["close"].iloc[-1]
@@ -340,13 +344,18 @@ class Engine:
         rec = self.store.kv_get(key) or {}
         cost = COST_PER_SIDE.get(m, 0.002)
         if not rec or rec.get("month") != f"{d.year}-{d.month:02d}":
-            sc = pattern_scores(state.panel, state.bench, only={pat})[pat].iloc[-1]
-            elig = state.eligible.iloc[-1].reindex(sc.index).fillna(False).astype(bool)
+            cols = state.panel["close"].columns
+            elig = state.eligible.iloc[-1].reindex(cols).fillna(False).astype(bool)
             if m in TOP_BY_TURNOVER:
                 tov = (state.panel["close"] * state.panel["volume"]).rolling(20, min_periods=15).mean().iloc[-1]
-                elig &= tov.rank(ascending=False).reindex(sc.index) <= TOP_BY_TURNOVER[m]
+                elig &= tov.rank(ascending=False).reindex(cols) <= TOP_BY_TURNOVER[m]
+            if pat in PATTERNS:
+                sc = pattern_scores(state.panel, state.bench, only={pat})[pat].iloc[-1]
+            else:                                   # a rule found by pattern-miner, e.g. "vol252+consist12"
+                from .backtest.pattern_miner import rule_scores_now
+                sc = rule_scores_now(state.panel, state.bench, pat, elig)
             excl = {x.upper() for x in self.cfg.get("risk.exclusions", [])}
-            sc = sc[elig].dropna()
+            sc = sc[elig.reindex(sc.index).fillna(False).astype(bool)].dropna()
             sc = sc[[t for t in sc.index if t.upper() not in excl]]
             picks = list(sc.nlargest(10).index)
             # carry the value earned so far into the new month's picks

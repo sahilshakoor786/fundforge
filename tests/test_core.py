@@ -710,6 +710,8 @@ def test_pattern_side_test_tracks_top10_without_trading(tmp_path):
     cfg.set("markets.NSE.universe", "nse_large")
     st = Pipeline(cfg).build("NSE")
     fake = types.SimpleNamespace(cfg=cfg, store=Store(str(tmp_path / "s.db")), _shadow_ret=Engine._shadow_ret)
+    cfg.set("pattern_shadow.patterns", ["momentum_nse"])
+    fake._one_shadow = lambda m, s, p: Engine._one_shadow(fake, m, s, p)
     out = Engine.pattern_shadow(fake, "NSE", st)
     assert out and len(out["picks"]) == 10 and out["pattern"] == "momentum_nse"
     assert abs(out["return_pct"] - (-0.0022)) < 1e-9          # day one: only the entry cost
@@ -744,3 +746,22 @@ def test_pattern_miner_finds_a_planted_rule_and_scores_it_after_costs():
     bad = pm.stats(book.run((("r63", -1),)))
     assert good["yearly"] > 0.05 and good["t"] > 2 and bad["yearly"] < 0
     assert len(pm.candidates(list(pm.PLAIN))) == 2 * 25 + 4 * 300
+
+
+def test_mined_rule_side_test_and_email_lines(tmp_path):
+    import types
+    from fundforge.engine import Engine
+    from fundforge.pipeline import Pipeline
+    from fundforge.storage import Store
+    from fundforge.email_report import _shadow_row
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"},
+                                                           "db_path": str(tmp_path / "s.db")})
+    cfg.set("markets.NSE.universe", "nse_large")
+    st = Pipeline(cfg).build("NSE")
+    fake = types.SimpleNamespace(cfg=cfg, store=Store(str(tmp_path / "s.db")), _shadow_ret=Engine._shadow_ret)
+    fake._one_shadow = lambda m, s, p: Engine._one_shadow(fake, m, s, p)
+    out = Engine.pattern_shadow(fake, "NSE", st)
+    assert isinstance(out, list) and [x["pattern"] for x in out] == ["momentum_nse", "vol252+consist12"]
+    assert all(len(x["picks"]) == 10 for x in out)
+    html = _shadow_row({"pattern_shadow": out})
+    assert "Momentum" in html and "Jumpy stocks that rose most months" in html

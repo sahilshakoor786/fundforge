@@ -47,12 +47,14 @@ PLAIN = {
 }
 
 
-def month_features(panel: dict, bench: pd.Series) -> tuple[pd.DatetimeIndex, dict, pd.DataFrame]:
+def month_features(panel: dict, bench: pd.Series, include_last: bool = False
+                   ) -> tuple[pd.DatetimeIndex, dict, pd.DataFrame]:
     """Features at each month-end (data up to that day only) and the next month's return, bought at
-    the NEXT day's close and sold at the close the day after the next month-end."""
+    the NEXT day's close and sold at the close the day after the next month-end.
+    include_last: also the latest day (for the live side test; its next-month return is unknown)."""
     c, o, h, lo, v = (panel[k] for k in ("close", "open", "high", "low", "volume"))
     idx = c.index
-    pos = [p for p in _month_ends(idx) if p + 1 < len(idx)]
+    pos = [p for p in _month_ends(idx) if include_last or p + 1 < len(idx)]
     me = idx[pos]
     take = lambda df: df.iloc[pos].astype("float32").set_axis(me)
     r = c.pct_change(fill_method=None)
@@ -87,9 +89,13 @@ def month_features(panel: dict, bench: pd.Series) -> tuple[pd.DatetimeIndex, dic
     mret = c.iloc[pos].pct_change(fill_method=None)
     f["consist12"] = (mret > 0).astype("float32").where(mret.notna()).rolling(12, min_periods=10).mean() \
         .astype("float32").set_axis(me)
-    buy = c.iloc[[p + 1 for p in pos]].to_numpy()
+    buy = c.iloc[[min(p + 1, len(idx) - 1) for p in pos]].to_numpy()
     fwd = np.full(buy.shape, np.nan)
     fwd[:-1] = buy[1:] / buy[:-1] - 1
+    if include_last and pos and pos[-1] + 1 >= len(idx):
+        fwd[-1] = np.nan
+        if len(pos) > 1 and pos[-2] + 1 >= len(idx) - 1:
+            fwd[-2] = np.nan
     return me, f, pd.DataFrame(fwd, index=me, columns=c.columns)
 
 
@@ -213,3 +219,27 @@ def cmd_pattern_miner(cfg: Config, args) -> None:
     pd.DataFrame([{"market": m, "rule": k, **v} for m in markets for k, v in search[m].items()]) \
         .to_csv(Path(args.out).with_name("pattern_miner_search.csv"), index=False)
     print(txt)
+
+
+def parse_rule(rule: str) -> tuple[tuple[str, int], ...]:
+    """'vol252+consist12' or '-size+vol252' -> ((name, sign), ...)."""
+    out = []
+    for part in rule.split("+"):
+        sign = -1 if part.startswith("-") else 1
+        name = part.lstrip("-")
+        if name not in PLAIN:
+            raise KeyError(f"unknown measure {name}")
+        out.append((name, sign))
+    return tuple(out)
+
+
+def rule_scores_now(panel: dict, bench: pd.Series, rule: str, eligible: pd.Series) -> pd.Series:
+    """Today's score of a mined rule for each buyable stock (higher = picked first)."""
+    cand = parse_rule(rule)
+    me, feats, _ = month_features(panel, bench, include_last=True)
+    total = None
+    for name, sign in cand:
+        x = feats[name].iloc[-1].where(eligible.reindex(feats[name].columns).fillna(False).astype(bool))
+        part = sign * x.rank(pct=True)
+        total = part if total is None else total + part
+    return total.dropna()
