@@ -9,6 +9,7 @@ if ! swapon --show 2>/dev/null | grep -q /swapfile; then
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
   sysctl -qw vm.swappiness=10
 fi
+{ swapon --show; free -m; } > reports/memory.txt 2>&1
 # Check for code updates every 5 minutes (was 15).
 cat > /etc/cron.d/fundforge <<'CRON'
 */10 * * * * root /usr/local/bin/fundforge-snapshot

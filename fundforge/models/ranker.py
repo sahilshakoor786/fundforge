@@ -51,6 +51,7 @@ class CrossSectionalRanker:
                 num_leaves=c.get("num_leaves", 15), min_child_samples=c.get("min_child_samples", 50),
                 subsample=c.get("subsample", 0.8), subsample_freq=1,
                 colsample_bytree=c.get("colsample", 0.8), reg_lambda=1.0, verbose=-1, n_jobs=2,
+                random_state=int(c.get("seed", 0)),     # same data -> same model (tests repeatable)
             )
         except ImportError:
             from sklearn.ensemble import HistGradientBoostingRegressor
@@ -58,6 +59,7 @@ class CrossSectionalRanker:
             return HistGradientBoostingRegressor(
                 max_iter=c.get("n_estimators", 300), learning_rate=c.get("learning_rate", 0.03),
                 max_leaf_nodes=c.get("num_leaves", 15), min_samples_leaf=c.get("min_child_samples", 50),
+                random_state=int(c.get("seed", 0)),
             )
 
     # ------------------------------------------------------------------

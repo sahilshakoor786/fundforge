@@ -428,10 +428,10 @@ def test_each_market_can_have_its_own_model_settings():
     from fundforge.pipeline import strategy_cfg
     cfg = Config.load("config/paper_3day.yaml")
     cfg.set("markets.HK.strategy", {"horizon_days": 5, "model": {"num_leaves": 7}})
-    hk, nse = strategy_cfg(cfg, "HK"), strategy_cfg(cfg, "NSE")
+    hk, us = strategy_cfg(cfg, "HK"), strategy_cfg(cfg, "US")
     assert hk["horizon_days"] == 5 and hk["model"]["num_leaves"] == 7
-    assert hk["model"]["n_estimators"] == nse["model"]["n_estimators"]      # the rest is kept
-    assert nse["horizon_days"] == cfg.get("strategy.horizon_days") and nse["model"]["num_leaves"] == 15
+    assert hk["model"]["n_estimators"] == us["model"]["n_estimators"]      # the rest is kept
+    assert us["horizon_days"] == cfg.get("strategy.horizon_days") and us["model"]["num_leaves"] == 15
 
 
 def test_model_lab_rule_needs_a_clear_win():

@@ -20,7 +20,13 @@ markets:
     rebalance_time: 09:45
     calendar: XBOM
     benchmark: ^NSEI
-    universe: nse_large
+    # 21 Dec: universe-lab winner by the pre-set rule (NIFTY 200 + simpler trees: deflated Sharpe
+    # 0.90 vs 0.03, 10-day IC +0.021 vs -0.004). Caveat: today's NIFTY 200 members flatter the past.
+    universe: nse_200
+    strategy:
+      model:
+        num_leaves: 7
+        min_child_samples: 200
     starting_capital: 10000
     cost_bps_per_side: 12
     min_avg_turnover: 200000000
