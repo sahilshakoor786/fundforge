@@ -780,3 +780,25 @@ def test_luck_check_sees_size_clustering_but_not_direction():
     line = lambda key: next(l for l in out.splitlines() if key in l)
     assert "chance" in line("today's direction")
     assert "REAL" in line("today's SIZE")
+
+
+def test_strategy_lab_rules_and_costs():
+    import numpy as np, pandas as pd
+    from fundforge.backtest import strategy_lab as sl
+    from fundforge.backtest.pattern_miner import MarketBook
+    me = pd.date_range("2019-01-31", periods=24, freq="ME")
+    cols = [f"S{i}" for i in range(20)]
+    fwd = pd.DataFrame(0.01, index=me, columns=cols)
+    fwd[cols[:10]] = 0.03                                    # the 10 best stocks earn 3% a month
+    feats = {"r21": pd.DataFrame(np.tile(np.arange(20, 0, -1.0), (24, 1)), index=me, columns=cols)}
+    book = MarketBook(me, feats, fwd, pd.DataFrame(True, index=me, columns=cols), cost=0.001)
+    score = book.ranks["r21"]
+    out = sl.run(book, score, np.ones(24), cost=0.001)
+    assert abs(out[0] - (0.03 - 0.001)) < 1e-9               # first month pays the buy cost
+    assert abs(out[1] - 0.03) < 1e-9                         # same picks: no cost
+    half = sl.run(book, score, np.full(24, 0.5), cost=0.001)
+    assert abs(half[1] - 0.015) < 1e-9                       # half invested, rest in cash
+    good = {"half1_vs_index": 0.01, "half2_vs_index": 0.02, "worst_fall": -0.25, "index_worst_fall": -0.22}
+    assert sl.qualifies(good)
+    assert not sl.qualifies({**good, "worst_fall": -0.30})   # more than 5 points deeper than the index
+    assert not sl.qualifies({**good, "half2_vs_index": -0.01})

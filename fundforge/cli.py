@@ -196,6 +196,9 @@ def main(argv=None) -> None:
     p.add_argument("--fx", default="", help='e.g. {"USD": 90.1, "HKD": 11.6}')
     p.add_argument("--log-url", default="")
     p.add_argument("--out", default="reports/email.html")
+    p = sub.add_parser("strategy-lab", help="fair head-to-head of stock pickers and risk controls")
+    p.add_argument("--out", default="reports/strategy_lab.txt")
+    p.add_argument("--years", type=int, default=11)
     p = sub.add_parser("luck-check", help="which parts of daily moves repeat and which are chance")
     p.add_argument("--out", default="reports/luck_check.txt")
     p.add_argument("--years", type=int, default=11)
@@ -240,6 +243,9 @@ def main(argv=None) -> None:
     if args.cmd == "email-render":
         from .email_report import cmd_email_render
         return cmd_email_render(cfg, args)
+    if args.cmd == "strategy-lab":
+        from .backtest.strategy_lab import cmd_strategy_lab
+        return cmd_strategy_lab(cfg, args)
     if args.cmd == "luck-check":
         from .backtest.luck_check import cmd_luck_check
         return cmd_luck_check(cfg, args)
