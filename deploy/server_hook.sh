@@ -84,9 +84,16 @@ fi
 if ! grep -q "universe-lab v1" reports/universe_lab.txt 2>/dev/null && ! pgrep -f "[u]niverse-lab" >/dev/null; then
   nohup bash -c 'while pgrep -f "[m] fundforge -c config/paper_3day.yaml model-lab" >/dev/null; do sleep 30; done; sudo -u fundforge nice -n 15 .venv/bin/python -m fundforge -c config/paper_3day.yaml universe-lab > reports/universe_lab_log.txt 2>&1' >/dev/null 2>&1 &
 fi
-# Pattern lab: published stock-market patterns tested on ~5 years (once, low priority).
-if ! grep -q "pattern-lab v1" reports/pattern_lab.txt 2>/dev/null && ! pgrep -f "[p]attern-lab" >/dev/null; then
-  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG pattern-lab > reports/pattern_lab_log.txt 2>&1 &
+# Pattern lab: published stock-market patterns tested on ~10 years (once per version, low priority).
+PLV="pattern-lab v2"
+if ! grep -q "$PLV" reports/pattern_lab.txt 2>/dev/null; then
+  if ! grep -q "$PLV" reports/pattern_lab_running.txt 2>/dev/null; then
+    pkill -f "fundforge.*[p]attern-lab" ; sleep 2          # an older version still running: replace it
+    echo "$PLV started $(date)" > reports/pattern_lab_running.txt
+    sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG pattern-lab > reports/pattern_lab_log.txt 2>&1 &
+  elif ! pgrep -f "fundforge.*[p]attern-lab" >/dev/null; then
+    sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG pattern-lab > reports/pattern_lab_log.txt 2>&1 &
+  fi
 fi
 # Look-ahead check (idea from freqtrade's lookahead-analysis): once, low priority.
 if ! grep -q "lookahead-check v1" reports/lookahead_check.txt 2>/dev/null && ! pgrep -f "[l]ookahead-check" >/dev/null; then

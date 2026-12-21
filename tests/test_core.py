@@ -651,3 +651,27 @@ def test_pattern_scores_only_matches_full():
         one = pl.scores(panel, bench, only={k})
         assert set(one) == {k}
         pd.testing.assert_frame_equal(one[k], full[k])
+
+
+def test_price_cache_fetches_older_years_once(tmp_path, monkeypatch):
+    import sys, types
+    from datetime import date
+    import pandas as pd
+    from fundforge.data.prices import YFinanceProvider as YahooProvider
+    calls = []
+
+    def fake_download(batch, start, end, **kw):
+        calls.append(start)
+        idx = pd.bdate_range(start, pd.Timestamp(end) - pd.Timedelta(days=1))
+        df = pd.DataFrame({"Open": 1.0, "High": 1.0, "Low": 1.0, "Close": 1.0, "Volume": 1.0}, index=idx)
+        return pd.concat({batch[0]: df}, axis=1)
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=fake_download))
+    p = YahooProvider(cache_dir=str(tmp_path), pause_s=0)
+    end = date(2026, 12, 18)
+    p.history(["AAA"], date(2020, 12, 18), end)
+    assert len(calls) == 1
+    got = p.history(["AAA"], date(2015, 12, 18), end)          # asks for 5 more years
+    assert len(calls) == 2 and calls[-1].startswith("2015-12-18")
+    assert got["AAA"].index[0] <= pd.Timestamp("2015-12-21")
+    p.history(["AAA"], date(2015, 12, 18), end)                 # already filled: no new download
+    assert len(calls) == 2

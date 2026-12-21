@@ -54,6 +54,27 @@ class YFinanceProvider(PriceProvider):
         safe = t.replace("^", "IDX_").replace("/", "_").replace("&", "AND")
         return self.cache / f"{safe}.csv"
 
+    def _filled_from(self, t: str, cached: pd.DataFrame) -> date:
+        """Earliest date this ticker's cache was ever requested from (a stock listed later
+        than that simply has no older rows, so it is not fetched again)."""
+        p = self._cache_path(t).with_suffix(".from")
+        try:
+            return min(date.fromisoformat(p.read_text().strip()), cached.index[0].date())
+        except Exception:
+            return cached.index[0].date()
+
+    def _set_filled_from(self, t: str, start: date) -> None:
+        p = self._cache_path(t).with_suffix(".from")
+        try:
+            old = date.fromisoformat(p.read_text().strip())
+            start = min(start, old)
+        except Exception:
+            pass
+        try:
+            p.write_text(start.isoformat())
+        except Exception:
+            pass
+
     def _load_cache(self, t: str) -> pd.DataFrame | None:
         p = self._cache_path(t)
         if not p.exists():
@@ -71,6 +92,10 @@ class YFinanceProvider(PriceProvider):
             cached = self._load_cache(t)
             if cached is not None and len(cached):
                 out[t] = cached
+                # older history asked for than the cache was ever filled from -> fetch the gap once
+                if start < self._filled_from(t, cached) - timedelta(days=7):
+                    need[t] = start
+                    continue
                 last = cached.index[-1].date()
                 if (end - last).days <= 1:
                     continue
@@ -102,6 +127,7 @@ class YFinanceProvider(PriceProvider):
                     df = df[~df.index.duplicated(keep="last")].sort_index()
                 out[t] = df
                 df.to_csv(self._cache_path(t))
+                self._set_filled_from(t, need[t])
             if i + self.chunk < len(todo):
                 _time.sleep(self.pause_s)
         lo = pd.Timestamp(start)

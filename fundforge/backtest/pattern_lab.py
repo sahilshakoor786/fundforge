@@ -17,10 +17,12 @@ It is compared with simply holding the market index. Patterns tested (with the r
   (turn of the month is checked separately on the index: is the last day + first 3 days of a month
    better than the rest? It is a timing effect, so it can't be compared with holding the index.)
 
-Rule set BEFORE the results: a pattern is switched on in a market only if
-  (1) it beat the index after costs in BOTH halves of the period, and
-  (2) its deflated Sharpe on returns ABOVE the index is at least 0.60, counting every
-      pattern x market tried (so lucky winners are marked down).
+Rule: a pattern is switched on in a market only if, after costs,
+  (1) it beat the index in BOTH halves of the period,
+  (2) it beat simply holding ALL the same stocks equally ("same stocks") in BOTH halves, and
+  (3) its deflated Sharpe above "same stocks" is at least 0.60, counting every pattern x market tried.
+(v1 compared with the index only. The stock lists are today's members, so every pattern looked
+great against the index just from picking today's survivors; v2 adds rule 2 to remove that.)
 """
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ from ..config import Config
 from ..pipeline import Pipeline
 from .metrics import deflated_sharpe, max_drawdown
 
-VERSION = "pattern-lab v1"
+VERSION = "pattern-lab v2"
 UNIVERSE = {"NSE": "nse_200", "US": "us_500", "HK": "hk_hsi"}
 COST_PER_SIDE = {"NSE": 0.0022, "US": 0.0010, "HK": 0.0030}   # fees + taxes + slippage per buy or sell
 PATTERNS = ["momentum_12_1", "momentum_nse", "near_52w_high", "low_volatility", "low_beta", "low_max",
@@ -145,6 +147,15 @@ def run_pattern(name: str, panel: dict, bench: pd.Series, sc: dict, eligible: pd
     return port.iloc[start_i:]
 
 
+def evaluate2(port: pd.Series, bench_r: pd.Series, ew_r: pd.Series, n_trials: int) -> dict:
+    """Against the index AND against holding all the same stocks equally."""
+    a = evaluate(port, bench_r, n_trials)
+    b = evaluate(port, ew_r, n_trials)
+    a.update({"ew_cagr": b["index_cagr"], "vs_ew": b["excess"], "ew_half1": b["half1"], "ew_half2": b["half2"],
+              "dsr_vs_ew": b["dsr_excess"], "t_vs_ew": b["t_excess"]})
+    return a
+
+
 def evaluate(port: pd.Series, bench_r: pd.Series, n_trials: int) -> dict:
     port = port.dropna()
     b = bench_r.reindex(port.index).fillna(0.0)
@@ -167,6 +178,9 @@ def evaluate(port: pd.Series, bench_r: pd.Series, n_trials: int) -> dict:
 
 
 def passes(row: dict) -> bool:
+    if "ew_half1" in row:
+        return (row["half1"] > 0 and row["half2"] > 0 and row["ew_half1"] > 0 and row["ew_half2"] > 0
+                and (row["dsr_vs_ew"] or 0) >= 0.60)
     return row["half1"] > 0 and row["half2"] > 0 and (row["dsr_excess"] or 0) >= 0.60
 
 
@@ -194,21 +208,25 @@ def cmd_pattern_lab(cfg: Config, args) -> None:
         elig = (turnover >= float(mc.get("min_avg_turnover", 0))) & (panel["close"] >= float(mc.get("min_price", 0)))
         sc = scores(panel, bench)
         bench_r = bench.pct_change(fill_method=None).fillna(0.0)
-        L.append(f"{m}: {panel['close'].shape[1]} stocks, {panel['close'].index[0].date()} to {panel['close'].index[-1].date()}")
-        L.append(f"{'pattern':<16} {'yearly':>7} {'index':>7} {'beat by':>8} {'1st half':>9} {'2nd half':>9} "
-                 f"{'deflated':>8} {'t':>5} {'worst fall':>10}  verdict")
+        dr = panel["close"].pct_change(fill_method=None)
+        ew_r = dr.where(elig.shift(1).fillna(False).astype(bool)).mean(axis=1).fillna(0.0)
+        L.append(f"{m}: {panel['close'].shape[1]} stocks, {panel['close'].index[0].date()} to {panel['close'].index[-1].date()}"
+                 f" (test starts after a 1-year warm-up)")
+        L.append(f"{'pattern':<16} {'yearly':>7} {'index':>7} {'same stk':>8} {'vs index':>9} {'vs same':>8} "
+                 f"{'halves vs same':>15} {'deflated':>8} {'worst fall':>10}  verdict")
         for p in PATTERNS:
             try:
                 port = run_pattern(p, panel, bench, sc, elig, COST_PER_SIDE[m])
-                ev = evaluate(port, bench_r, n_trials)
+                ev = evaluate2(port, bench_r, ew_r, n_trials)
             except Exception as e:
                 L.append(f"{p:<16} failed: {e}")
                 continue
             ev.update({"market": m, "pattern": p, "pass": passes(ev)})
             rows.append(ev)
-            L.append(f"{p:<16} {ev['cagr'] * 100:>6.1f}% {ev['index_cagr'] * 100:>6.1f}% {ev['excess'] * 100:>+7.1f}% "
-                     f"{ev['half1'] * 100:>+8.1f}% {ev['half2'] * 100:>+8.1f}% {ev['dsr_excess']:>8.2f} "
-                     f"{ev['t_excess']:>5.1f} {ev['maxdd'] * 100:>9.1f}%  {'PASS' if ev['pass'] else '-'}")
+            L.append(f"{p:<16} {ev['cagr'] * 100:>6.1f}% {ev['index_cagr'] * 100:>6.1f}% {ev['ew_cagr'] * 100:>7.1f}% "
+                     f"{ev['excess'] * 100:>+8.1f}% {ev['vs_ew'] * 100:>+7.1f}% "
+                     f"{ev['ew_half1'] * 100:>+7.1f}%/{ev['ew_half2'] * 100:>+5.1f}% {ev['dsr_vs_ew']:>8.2f} "
+                     f"{ev['maxdd'] * 100:>9.1f}%  {'PASS' if ev['pass'] else '-'}")
             print(L[-1], flush=True)
         # turn of the month on the index itself
         idx = bench_r.index
