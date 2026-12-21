@@ -515,3 +515,18 @@ def test_no_buy_into_fresh_confirmed_bad_news(tmp_path, monkeypatch):
     assert eng.confirmed_bad_news("NSE", "OK.NS", "XYZ") is None
     monkeypatch.setattr(eng.news, "fetch", lambda t, n, m, d: bad[:1])          # one source only: not confirmed
     assert eng.confirmed_bad_news("NSE", "BAD.NS", "XYZ Bank") is None
+
+
+def test_day_one_report_compares_with_the_index(tmp_path):
+    import types
+    from fundforge.daily_report import market_summary
+    from fundforge.storage import Store
+    cfg = Config.load("config/paper_3day.yaml")
+    st = Store(str(tmp_path / "s.db"))
+    st.record_equity("NSE", 9970.0, 6066.0, 26000.0, "paper", ts="2026-12-21T15:40:00")
+    bench = pd.Series([25800.0, 26000.0], index=pd.to_datetime(["2026-12-18", "2026-12-21"]))
+    fake = types.SimpleNamespace(bench=bench, panel={"close": pd.DataFrame(index=bench.index)}, names={},
+                                 regime=pd.Series(["bull_calm"]), exposure=pd.Series([1.0]))
+    out = market_summary(st, cfg, "NSE", fake)
+    assert abs(out["bench_day_pct"] - (26000 / 25800 - 1)) < 1e-9
+    assert abs(out["bench_total_pct"] - (26000 / 25800 - 1)) < 1e-9

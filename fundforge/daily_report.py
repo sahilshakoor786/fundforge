@@ -34,6 +34,16 @@ def market_summary(store: Store, cfg: Config, m: str, state=None) -> dict:
     prev_eq = float(eq.iloc[-2]["equity"]) if len(eq) > 1 else start_cap
     day = str(last["ts"])[:10]
     bench = eq["benchmark"].dropna()
+    # the index's close on the day BEFORE the run started, so day 1 (and "since start") compare fairly
+    base = None
+    if state is not None and getattr(state, "bench", None) is not None and len(state.bench) > 1:
+        first_day = pd.Timestamp(str(eq.iloc[0]["ts"])[:10])
+        before = state.bench[state.bench.index < first_day].dropna()
+        base = float(before.iloc[-1]) if len(before) else None
+        if len(bench) == 1:
+            prev = state.bench[state.bench.index < pd.Timestamp(day)].dropna()
+            if len(prev):
+                bench = pd.concat([pd.Series([float(prev.iloc[-1])]), bench.reset_index(drop=True)])
     out.update({
         "day": day, "equity": float(last["equity"]), "cash": float(last["cash"]),
         "day_pnl": float(last["equity"]) - prev_eq,
@@ -41,7 +51,8 @@ def market_summary(store: Store, cfg: Config, m: str, state=None) -> dict:
         "total_pnl": float(last["equity"]) - start_cap,
         "total_pct": float(last["equity"]) / start_cap - 1 if start_cap else 0.0,
         "bench_day_pct": float(bench.iloc[-1] / bench.iloc[-2] - 1) if len(bench) > 1 else None,
-        "bench_total_pct": float(bench.iloc[-1] / bench.iloc[0] - 1) if len(bench) > 1 else None,
+        "bench_total_pct": (float(bench.iloc[-1] / base - 1) if base else
+                            float(bench.iloc[-1] / bench.iloc[0] - 1) if len(bench) > 1 else None),
         "peak_drawdown_pct": float(eq["equity"].iloc[-1] / max(eq["equity"].max(), start_cap) - 1),
     })
     close = prev_close = None
