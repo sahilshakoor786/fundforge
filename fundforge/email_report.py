@@ -148,9 +148,15 @@ def _shadow_row(s: dict) -> str:
     sh = s.get("pattern_shadow") or []
     if isinstance(sh, dict):
         sh = [sh]
-    if not sh:
+    bo = s.get("bounce_shadow") or {}
+    if not sh and not bo:
         return ""
-    lines = "".join(
+    extra = ""
+    if bo:
+        wait = f", holding since {_e(bo['waiting'])}" if bo.get("waiting") else ""
+        extra = (f"<div>Index bounce after a -2% day: {bo.get('trades', 0)} trades since {_e(bo.get('since'))} "
+                 f"<b style='color:{_col(bo.get('total_pct'))}'>{pct(bo.get('total_pct'))}</b>{wait}</div>")
+    lines = extra + "".join(
         f"<div>{_e(SHADOW_NAME.get(x.get('pattern'), x.get('pattern')))}: top 10 since {_e(x.get('since'))} "
         f"<b style='color:{_col(x.get('return_pct'))}'>{pct(x.get('return_pct'))}</b> "
         f"(index {pct(x.get('index_pct'))})</div>" for x in sh)

@@ -136,7 +136,12 @@ class Engine:
     def scores_now(self, m: str, state: MarketState, mdl: CrossSectionalRanker) -> tuple[pd.Timestamp, pd.Series]:
         from .pipeline import strategy_cfg
         pat = strategy_cfg(self.cfg, m).get("pattern")
-        if pat:   # a research pattern that passed pattern-lab picks the stocks instead of the model
+        if pat == "ai_monthly":   # the strategy-lab AI: learns monthly from 25 measures, picks today
+            from .backtest.pattern_lab import COST_PER_SIDE
+            from .backtest.strategy_lab import ai_scores_now
+            sc = ai_scores_now(state.panel, state.bench, state.eligible, COST_PER_SIDE.get(m, 0.002))
+            return state.dates[-1], sc.rank(pct=True)
+        if pat:   # a research pattern that won in the labs picks the stocks instead of the model
             from .backtest.pattern_lab import scores as pattern_scores
             sc = pattern_scores(state.panel, state.bench, only={pat})[pat]
             return state.dates[-1], sc.iloc[-1].dropna().rank(pct=True)
@@ -369,6 +374,37 @@ class Engine:
         return {"pattern": pat, "since": rec["since"], "return_pct": total, "index_pct": bench,
                 "picks": list(rec["entry"])}
 
+    def bounce_shadow(self, m: str, state: MarketState) -> dict | None:
+        """Side test, no money (luck-check finding, India only): buy the index at the close of a day it
+        fell 2% or more, sell at the next close, pay a round-trip cost. Keeps a running record."""
+        sh = self.cfg.get("bounce_shadow", {}) or {}
+        if m not in sh.get("markets", []):
+            return None
+        drop, cost = float(sh.get("drop", -0.02)), float(sh.get("cost", 0.001))
+        b = state.bench.dropna()
+        if len(b) < 3:
+            return None
+        key = f"bounce:{m}"
+        rec = self.store.kv_get(key) or {"since": str(b.index[-1].date()), "trades": [], "open": None}
+        d, px = b.index[-1], float(b.iloc[-1])
+        if rec.get("last_day") == str(d.date()):          # already handled this close
+            pass
+        else:
+            if rec.get("open") and rec["open"]["day"] != str(d.date()):
+                ret = px / float(rec["open"]["price"]) - 1 - cost
+                rec["trades"].append({"day": rec["open"]["day"], "ret": ret})
+                rec["open"] = None
+            day_ret = px / float(b.iloc[-2]) - 1
+            if day_ret <= drop and not rec.get("open"):
+                rec["open"] = {"day": str(d.date()), "price": px, "fell": day_ret}
+            rec["last_day"] = str(d.date())
+            self.store.kv_set(key, rec)
+        rets = [t["ret"] for t in rec["trades"]]
+        total = float(np.prod([1 + x for x in rets]) - 1) if rets else 0.0
+        return {"since": rec["since"], "trades": len(rets), "total_pct": total,
+                "avg_pct": float(np.mean(rets)) if rets else None,
+                "waiting": rec["open"]["day"] if rec.get("open") else None}
+
     @staticmethod
     def _shadow_ret(rec: dict, close: pd.Series) -> float:
         r = [float(close.get(t)) / p - 1 for t, p in (rec.get("entry") or {}).items()
@@ -408,6 +444,12 @@ class Engine:
                 summary["pattern_shadow"] = shadow
         except Exception:
             log.exception("pattern side test failed")
+        try:
+            bounce = self.bounce_shadow(m, state)
+            if bounce:
+                summary["bounce_shadow"] = bounce
+        except Exception:
+            log.exception("bounce side test failed")
         self.store.kv_set(f"summary:{m}:{d.date()}", summary)
         if not self.sim_date:
             from .daily_report import render_html, render_text, to_json
@@ -480,7 +522,8 @@ class Engine:
         if flatten:
             targets, table = {}, pd.DataFrame()
         else:
-            mdl = self.get_model(m, state)
+            from .pipeline import strategy_cfg
+            mdl = None if strategy_cfg(self.cfg, m).get("pattern") else self.get_model(m, state)
             d, scores = self.scores_now(m, state, mdl)
             est_equity = b.equity(state.panel["close"].iloc[-1].dropna().to_dict())
             targets, table, banned = compute_targets(state, d, scores, set(held_q), self.cfg, equity=est_equity)

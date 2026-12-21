@@ -231,3 +231,10 @@ events:
 pattern_shadow:
   patterns: [momentum_nse, vol252+consist12]
   markets: [NSE, US, HK]
+
+# Side test, no money (luck-check: held in both halves of 2015-2026 in India only): buy the NIFTY at
+# the close of a -2% day, sell at the next close.
+bounce_shadow:
+  markets: [NSE]
+  drop: -0.02
+  cost: 0.001

@@ -5,6 +5,8 @@ so what you test is what runs.
 """
 from __future__ import annotations
 
+import math
+
 import logging
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -189,6 +191,31 @@ def spike_flags(state: MarketState, d: pd.Timestamp, universe: list[str]) -> set
     return out
 
 
+def risk_exposure(state: MarketState, d: pd.Timestamp, control: str) -> float:
+    """How much of the money may be invested: 'brake' (market trend and calm), 'trend' (all in only
+    above the 200-day average), 'plain'/'vol' (all in; 'vol' scales afterwards by the picks' risk)."""
+    if control == "brake":
+        return float(state.exposure.get(d, 1.0))
+    if control == "trend":
+        b = state.bench.loc[:d].dropna()
+        if len(b) < 150:
+            return 1.0
+        return 1.0 if b.iloc[-1] >= b.iloc[-200:].mean() else 0.0
+    return 1.0
+
+
+def vol_scale(state: MarketState, d: pd.Timestamp, picks: list[str], days: int = 63) -> float:
+    """Index's 1-year jumpiness / the picks' recent jumpiness, at most 1 (the rest stays in cash)."""
+    c = state.panel["close"].loc[:d]
+    r = c[picks].pct_change(fill_method=None).iloc[-days:]
+    pv = r.mean(axis=1).std(ddof=1) * math.sqrt(252)
+    br = state.bench.loc[:d].pct_change(fill_method=None).iloc[-252:]
+    iv = br.std(ddof=1) * math.sqrt(252)
+    if not (pv > 0) or not (iv > 0):
+        return 1.0
+    return float(min(1.0, iv / pv))
+
+
 def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, held: set[str],
                     cfg: Config, exclusions: set[str] | None = None,
                     equity: float | None = None) -> tuple[dict[str, float], pd.DataFrame, dict]:
@@ -226,7 +253,9 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
 
     combined = combine_signals(ml, sent, manip_now, s.get("signal_weights", {}))
     vol = state.feats["vol_60"].loc[d].reindex(universe) if d in state.feats["vol_60"].index else pd.Series(dtype=float)
-    expo = float(state.exposure.get(d, 1.0))
+    sm = strategy_cfg(cfg, m)
+    control = sm.get("risk_control", "brake")
+    expo = risk_exposure(state, d, control)
     gross = float(r.get("max_gross_exposure", 0.95)) * expo
     from .data.universe import SECTORS
     targets = select_and_weight(
@@ -234,10 +263,13 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
         banned=banned_all | (not_elig - held) | (spikes - held) | too_dear,
         sectors=SECTORS, max_per_sector=int(s.get("max_per_sector", 0) or 0),
         top_k=effective_top_k(cfg, m, equity, gross), hold_buffer=float(s.get("hold_buffer", 2.0)),
-        weighting=s.get("weighting", "inverse_vol"),
+        weighting=sm.get("weighting", "inverse_vol"),
         max_pos=float(market_param(cfg, m, "max_position_pct", "risk", 0.15)),
         gross=gross,
     )
+    if control == "vol" and targets:   # never take more risk than the index (strategy-lab 'vol')
+        scale = vol_scale(state, d, list(targets))
+        targets = {t: w * scale for t, w in targets.items()}
     table = pd.DataFrame({"ml": ml, "sentiment": sent if sent is not None else np.nan,
                           "manipulation": manip_now if manip_now is not None else np.nan,
                           "combined": combined})

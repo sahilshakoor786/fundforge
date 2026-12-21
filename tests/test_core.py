@@ -802,3 +802,42 @@ def test_strategy_lab_rules_and_costs():
     assert sl.qualifies(good)
     assert not sl.qualifies({**good, "worst_fall": -0.30})   # more than 5 points deeper than the index
     assert not sl.qualifies({**good, "half2_vs_index": -0.01})
+
+
+def test_live_ai_picker_and_risk_controls(tmp_path):
+    from fundforge.pipeline import Pipeline, risk_exposure, vol_scale, compute_targets
+    from fundforge.backtest.strategy_lab import ai_scores_now
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"},
+                                                           "db_path": str(tmp_path / "s.db")})
+    cfg.set("markets.NSE.universe", "nse_large")
+    st = Pipeline(cfg).build("NSE")
+    sc = ai_scores_now(st.panel, st.bench, st.eligible)
+    assert len(sc) >= 10 and sc.notna().all()
+    d = st.dates[-1]
+    assert risk_exposure(st, d, "plain") == 1.0
+    assert risk_exposure(st, d, "trend") in (0.0, 1.0)
+    picks = list(sc.sort_values().index[-10:])
+    assert 0 < vol_scale(st, d, picks) <= 1.0
+    cfg.set("markets.NSE.strategy.risk_control", "vol")
+    cfg.set("markets.NSE.strategy.weighting", "equal")
+    t, table, _ = compute_targets(st, d, sc.rank(pct=True), set(), cfg, equity=1e7)
+    assert t and sum(t.values()) <= 0.95 + 1e-9
+
+
+def test_bounce_side_test_buys_after_big_drop_and_sells_next_close(tmp_path):
+    import types
+    import pandas as pd
+    from fundforge.engine import Engine
+    from fundforge.storage import Store
+    from fundforge.email_report import _shadow_row
+    cfg = Config.load("config/paper_3day.yaml", overrides={"db_path": str(tmp_path / "s.db")})
+    fake = types.SimpleNamespace(cfg=cfg, store=Store(str(tmp_path / "s.db")))
+    idx = pd.bdate_range("2026-12-14", periods=5)
+    prices = [100.0, 100.0, 97.0, 98.94, 99.0]          # day 3 falls 3%, day 4 bounces 2%
+    for n in range(2, 6):
+        st = types.SimpleNamespace(bench=pd.Series(prices[:n], index=idx[:n]))
+        out = Engine.bounce_shadow(fake, "NSE", st)
+        Engine.bounce_shadow(fake, "NSE", st)              # running twice on the same close changes nothing
+    assert out["trades"] == 1 and abs(out["total_pct"] - (98.94 / 97 - 1 - 0.001)) < 1e-9
+    assert Engine.bounce_shadow(fake, "US", st) is None
+    assert "bounce" in _shadow_row({"bounce_shadow": out})

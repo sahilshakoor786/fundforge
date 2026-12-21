@@ -42,43 +42,76 @@ TEST_FROM = pd.Timestamp("2018-12-31")          # the AI needs two years to lear
 CURRENT_HK_YEARLY = 0.1069
 
 
-def ai_scores(book: MarketBook, min_train_months: int = 24, seed: int = 0) -> np.ndarray:
-    """Walk-forward: for each calendar year, train only on months whose result was already known
-    (rank date at least one month before the year's first month-end), then score that year."""
+def _make_model(seed: int = 0):
     try:
         from lightgbm import LGBMRegressor
-        make = lambda: LGBMRegressor(n_estimators=200, learning_rate=0.05, num_leaves=7, min_child_samples=200,
-                                     subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
-                                     random_state=seed, verbose=-1)
+        return LGBMRegressor(n_estimators=200, learning_rate=0.05, num_leaves=7, min_child_samples=200,
+                             subsample=0.8, subsample_freq=1, colsample_bytree=0.8, random_state=seed, verbose=-1)
     except Exception:                                     # pragma: no cover
         from sklearn.ensemble import HistGradientBoostingRegressor
-        make = lambda: HistGradientBoostingRegressor(max_leaf_nodes=7, min_samples_leaf=200, random_state=seed)
+        return HistGradientBoostingRegressor(max_leaf_nodes=7, min_samples_leaf=200, random_state=seed)
+
+
+def _xy(book: MarketBook) -> tuple[np.ndarray, np.ndarray, list[str]]:
     names = sorted(book.ranks)
     X = np.stack([book.ranks[k] for k in names], axis=2)          # months x stocks x features
     fwd = np.where(book.avail, book.fwd, np.nan)
     y = pd.DataFrame(fwd).rank(axis=1, pct=True).to_numpy()       # next month's rank among buyable stocks
-    out = np.full(fwd.shape, np.nan)
+    return X, y, names
+
+
+def _fit(X: np.ndarray, y: np.ndarray, train: np.ndarray, seed: int = 0):
+    Xt = X[train].reshape(-1, X.shape[2])
+    yt = y[train].reshape(-1)
+    ok = np.isfinite(yt) & np.isfinite(Xt).all(axis=1)
+    if ok.sum() < 500:
+        return None
+    return _make_model(seed).fit(Xt[ok], yt[ok])
+
+
+def _known_before(me: pd.DatetimeIndex, when: pd.Timestamp) -> np.ndarray:
+    """Months whose next-month result was fully known at `when` (one month + a few days earlier)."""
+    return np.where(me <= when - pd.DateOffset(months=1) - pd.Timedelta(days=3))[0]
+
+
+def ai_scores(book: MarketBook, min_train_months: int = 24, seed: int = 0) -> np.ndarray:
+    """Walk-forward: for each calendar year, train only on months whose result was already known
+    at the year's first month-end, then score that year."""
+    X, y, _ = _xy(book)
+    out = np.full(y.shape, np.nan)
     me = book.me
     for year in sorted(set(me.year)):
         test = np.where(me.year == year)[0]
         if not len(test):
             continue
-        cutoff = me[test[0]] - pd.DateOffset(months=1) - pd.Timedelta(days=3)
-        train = np.where(me <= cutoff)[0]
+        train = _known_before(me, me[test[0]])
         if len(train) < min_train_months:
             continue
-        Xt = X[train].reshape(-1, len(names))
-        yt = y[train].reshape(-1)
-        ok = np.isfinite(yt) & np.isfinite(Xt).all(axis=1)
-        if ok.sum() < 500:
+        model = _fit(X, y, train, seed)
+        if model is None:
             continue
-        model = make().fit(Xt[ok], yt[ok])
         for i in test:
             xi = X[i]
             good = book.avail[i] & np.isfinite(xi).all(axis=1)
             if good.any():
                 out[i, good] = model.predict(xi[good])
     return out
+
+
+def ai_scores_now(panel: dict, bench: pd.Series, eligible: pd.DataFrame, cost: float = 0.002) -> pd.Series:
+    """Live: learn from all months whose result is known by today, score today's buyable stocks."""
+    me, feats, fwd = month_features(panel, bench, include_last=True)
+    avail = eligible.reindex(me).reindex(columns=fwd.columns).fillna(False).astype(bool)
+    avail.iloc[-1] = eligible.iloc[-1].reindex(fwd.columns).fillna(False).astype(bool).to_numpy()
+    book = MarketBook(me, feats, fwd, avail, cost)
+    book.avail[-1] = avail.iloc[-1].to_numpy()          # today: buyable even though its result is unknown
+    X, y, _ = _xy(book)
+    model = _fit(X, y, _known_before(me, me[-1]))
+    if model is None:
+        return pd.Series(dtype=float)
+    xi = X[-1]
+    good = book.avail[-1] & np.isfinite(xi).all(axis=1)
+    return pd.Series(model.predict(xi[good]), index=fwd.columns[good])
 
 
 def run(book: MarketBook, score: np.ndarray, scale: np.ndarray, cost: float) -> np.ndarray:
