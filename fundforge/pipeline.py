@@ -214,13 +214,24 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
     # not eligible anymore (illiquid/cheap) -> no new buys, but keep scoring held names
     not_elig = {t for t in universe if not bool(elig_row.get(t, False))}
 
+    # small accounts: a stock whose single share (or HK lot) costs more than one position slot
+    # can't be bought - skip it so the next-best affordable stock gets the slot
+    too_dear: set[str] = set()
+    mc = cfg.market(m)
+    if equity and not mc.get("allow_fractional", False) and d in state.panel["close"].index:
+        lot = int(mc.get("lot_size", 1))
+        slot = float(equity) * float(market_param(cfg, m, "max_position_pct", "risk", 0.15))
+        px = state.panel["close"].loc[d]
+        too_dear = {t for t in universe if t not in held and float(px.get(t, np.nan)) * lot > slot}
+
     combined = combine_signals(ml, sent, manip_now, s.get("signal_weights", {}))
     vol = state.feats["vol_60"].loc[d].reindex(universe) if d in state.feats["vol_60"].index else pd.Series(dtype=float)
     expo = float(state.exposure.get(d, 1.0))
     gross = float(r.get("max_gross_exposure", 0.95)) * expo
     from .data.universe import SECTORS
     targets = select_and_weight(
-        combined, vol, held=held - banned_all, banned=banned_all | (not_elig - held) | (spikes - held),
+        combined, vol, held=held - banned_all,
+        banned=banned_all | (not_elig - held) | (spikes - held) | too_dear,
         sectors=SECTORS, max_per_sector=int(s.get("max_per_sector", 0) or 0),
         top_k=effective_top_k(cfg, m, equity, gross), hold_buffer=float(s.get("hold_buffer", 2.0)),
         weighting=s.get("weighting", "inverse_vol"),
@@ -240,6 +251,8 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
             f.append("EXCLUDED (insider rules)")
         if t in not_elig:
             f.append("illiquid/low price")
+        if t in too_dear:
+            f.append("one share/lot costs more than a position slot")
         flags[t] = "; ".join(f)
     table["flags"] = pd.Series(flags)
     return targets, table.sort_values("combined", ascending=False), banned

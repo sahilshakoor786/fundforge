@@ -461,3 +461,39 @@ def test_unproven_model_only_acts_on_real_news_about_the_company(tmp_path):
     assert ok("US", "XOM", "panic_dip", 1, "fell 18% vs the index")
     tr._model = {"pass": True}
     assert ok("US", "TSLA", "news", 0, "anything")              # a model that passed is trusted as is
+
+
+def test_small_account_skips_stocks_it_cannot_afford_and_takes_the_next_best():
+    from fundforge.pipeline import Pipeline, compute_targets
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}})
+    cfg.set("markets.NSE.universe", "nse_large")
+    pipe = Pipeline(cfg)
+    st = pipe.build("NSE")
+    d = st.panel["close"].index[-1]
+    elig = [t for t in st.panel["close"].columns if bool(st.eligible.loc[d].get(t, False))][:12]
+    scores = pd.Series(np.linspace(1, 0, len(elig)), index=elig)
+    st.panel["close"].loc[d, elig[:3]] = 9_000.0            # the 3 best ideas cost Rs 9,000 a share
+    st.panel["close"].loc[d, elig[3:]] = 500.0
+    st.exposure.loc[d] = 1.0                                   # market regime: fully invested
+    targets, table, _ = compute_targets(st, d, scores, set(), cfg, equity=10_000)
+    assert not set(targets) & set(elig[:3])                   # can't buy one share inside a 25% slot
+    assert len(targets) >= 4 and set(targets) <= set(elig[3:])    # the next-best affordable ones instead
+    assert "position slot" in table.loc[elig[0], "flags"]
+
+
+def test_forced_rebalance_runs_once_per_id(tmp_path):
+    from datetime import datetime as _dt, timezone as _tz
+    from fundforge.engine import Engine
+    cfg = Config.load("config/paper_3day.yaml", overrides={
+        "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
+        "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"}})
+    cfg.set("markets.NSE.force_rebalance_id", "fix-1")
+    eng = Engine(cfg)
+    mk = eng.markets["NSE"]
+    day = pd.Timestamp("2026-12-21").date()
+    now = mk.local_dt(day, mk.rebalance_time).astimezone(_tz.utc) + pd.Timedelta(minutes=30)
+    eng.store.kv_set("last_rebalance:NSE", day.isoformat())          # already rebalanced today
+    names = [n for n, _ in eng.due_jobs(now)]
+    assert "rebalance:NSE" in names
+    eng.store.kv_set("forced_rebalance:NSE", "fix-1")
+    assert "rebalance:NSE" not in [n for n, _ in eng.due_jobs(now)]

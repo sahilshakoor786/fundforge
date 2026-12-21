@@ -508,9 +508,16 @@ class Engine:
                 jobs.append((f"daily:{m}", lambda m=m, t=today: (self.job_daily(m), self.store.kv_set(f"last_daily:{m}", t.isoformat()))))
             reb_at = mk.local_dt(today, mk.rebalance_time)
             last_reb = self.store.kv_get(f"last_rebalance:{m}")
-            if (reb_at <= local < mk.local_dt(today, mk.close) and last_reb != today.isoformat()
-                    and self._trading_days_since(m, last_reb, today) >= every):
-                jobs.append((f"rebalance:{m}", lambda m=m: self.job_rebalance(m)))
+            # one extra rebalance after a fix: set markets.<M>.force_rebalance_id to a new value
+            force_id = str(self.cfg.market(m).get("force_rebalance_id") or "")
+            forced = bool(force_id) and self.store.kv_get(f"forced_rebalance:{m}") != force_id
+            if reb_at <= local < mk.local_dt(today, mk.close) and (forced or (
+                    last_reb != today.isoformat() and self._trading_days_since(m, last_reb, today) >= every)):
+                def _reb(m=m, fid=force_id, f=forced):
+                    if f:
+                        self.store.kv_set(f"forced_rebalance:{m}", fid)
+                    return self.job_rebalance(m)
+                jobs.append((f"rebalance:{m}", _reb))
         week = now_utc.strftime("%G-W%V")
         if now_utc.weekday() == 5 and self.store.kv_get("last_retrain") != week:
             jobs.append(("retrain", lambda w=week: (self.job_retrain(), self.store.kv_set("last_retrain", w))))

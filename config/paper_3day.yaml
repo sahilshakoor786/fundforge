@@ -23,6 +23,9 @@ markets:
     # 21 Dec: universe-lab winner by the pre-set rule (NIFTY 200 + simpler trees: deflated Sharpe
     # 0.90 vs 0.03, 10-day IC +0.021 vs -0.004). Caveat: today's NIFTY 200 members flatter the past.
     universe: nse_200
+    # 21 Dec: extra rebalance today after the "skip stocks one slot can't afford" fix (first run
+    # bought only 2 stocks and left 61% in cash)
+    force_rebalance_id: affordable-fix-1
     strategy:
       model:
         num_leaves: 7
@@ -74,6 +77,7 @@ markets:
     min_avg_turnover: 100000000
     min_price: 1
     lot_size: 100
+    force_rebalance_id: affordable-fix-1    # 21 Dec: first run bought 1 stock, 77% cash
     top_k: 5
     max_position_pct: 0.3
     min_position_value: 500
