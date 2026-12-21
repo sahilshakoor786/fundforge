@@ -718,3 +718,29 @@ def test_pattern_side_test_tracks_top10_without_trading(tmp_path):
     st.panel["close"].loc[st.panel["close"].index[-1], out["picks"]] *= 1.10
     out2 = Engine.pattern_shadow(fake, "NSE", st)
     assert 0.09 < out2["return_pct"] < 0.10 and out2["picks"] == out["picks"]
+
+
+def test_pattern_miner_finds_a_planted_rule_and_scores_it_after_costs():
+    import numpy as np, pandas as pd
+    from fundforge.backtest import pattern_miner as pm
+    rng = np.random.default_rng(5)
+    idx = pd.bdate_range("2015-01-01", "2026-12-18")
+    n = 40
+    cols = [f"S{i}" for i in range(n)]
+    r = rng.normal(0.0003, 0.012, (len(idx), n))
+    # planted: a stock's drift this month follows its drift over the last 3 months (persistent trend)
+    me = pd.Series(np.arange(len(idx)), index=idx).groupby([idx.year, idx.month]).last().values
+    drift = np.zeros(n)
+    for a, b in zip(me[:-1], me[1:]):
+        drift = 0.8 * drift + rng.normal(0, 0.002, n)
+        r[a + 1:b + 1] += drift
+    close = pd.DataFrame(100 * np.cumprod(1 + r, axis=0), index=idx, columns=cols)
+    panel = {"close": close, "open": close.shift(1).bfill(), "high": close * 1.01, "low": close * 0.99,
+             "volume": pd.DataFrame(1e6, index=idx, columns=cols)}
+    me_idx, feats, fwd = pm.month_features(panel, close.mean(axis=1))
+    assert set(feats) == set(pm.PLAIN)
+    book = pm.MarketBook(me_idx, feats, fwd, pd.DataFrame(True, index=me_idx, columns=cols), cost=0.002)
+    good = pm.stats(book.run((("r63", 1),)))
+    bad = pm.stats(book.run((("r63", -1),)))
+    assert good["yearly"] > 0.05 and good["t"] > 2 and bad["yearly"] < 0
+    assert len(pm.candidates(list(pm.PLAIN))) == 2 * 25 + 4 * 300

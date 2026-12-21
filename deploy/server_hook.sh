@@ -95,6 +95,10 @@ if ! grep -q "$PLV" reports/pattern_lab.txt 2>/dev/null; then
     sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG pattern-lab > reports/pattern_lab_log.txt 2>&1 &
   fi
 fi
+# Pattern miner: search ~1,200 new rules on 2016-21, test the best on 2022-26 (once, low priority).
+if ! grep -q "pattern-miner v1" reports/pattern_miner.txt 2>/dev/null && ! pgrep -f "fundforge.*[p]attern-miner" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG pattern-miner > reports/pattern_miner_log.txt 2>&1 &
+fi
 # Look-ahead check (idea from freqtrade's lookahead-analysis): once, low priority.
 if ! grep -q "lookahead-check v1" reports/lookahead_check.txt 2>/dev/null && ! pgrep -f "[l]ookahead-check" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG lookahead-check > reports/lookahead_check_log.txt 2>&1 &

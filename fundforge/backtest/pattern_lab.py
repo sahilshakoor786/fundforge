@@ -187,6 +187,30 @@ def passes(row: dict) -> bool:
     return row["half1"] > 0 and row["half2"] > 0 and (row["dsr_excess"] or 0) >= 0.60
 
 
+def market_data(cfg: Config, m: str, years: int = 11) -> tuple[dict, pd.Series, pd.DataFrame]:
+    """Prices for a market plus a fair 'could be bought then' mask (see UNIVERSE / TOP_BY_TURNOVER)."""
+    c2 = Config(dict(cfg.data), cfg.path)
+    if UNIVERSE[m] == "us_500_history":
+        from ..data.universe import sp500_ever
+        c2.set(f"markets.{m}.universe", sp500_ever("2015-06-01"))
+    else:
+        c2.set(f"markets.{m}.universe", UNIVERSE[m])
+    c2.set("data.history_years", years)
+    _, panel, bench, _ = Pipeline(c2).load_prices(m)
+    for k in ("open", "high", "low", "close"):
+        panel[k] = panel[k].ffill(limit=3)
+    panel["volume"] = panel["volume"].fillna(0)
+    mc = c2.market(m)
+    turnover = (panel["close"] * panel["volume"]).rolling(20, min_periods=15).mean()
+    elig = (turnover >= float(mc.get("min_avg_turnover", 0))) & (panel["close"] >= float(mc.get("min_price", 0)))
+    if UNIVERSE[m] == "us_500_history":
+        from ..data.universe import sp500_member_mask
+        elig &= sp500_member_mask(panel["close"].index, panel["close"].columns)
+    if m in TOP_BY_TURNOVER:
+        elig &= turnover.rank(axis=1, ascending=False) <= TOP_BY_TURNOVER[m]
+    return panel, bench, elig
+
+
 def cmd_pattern_lab(cfg: Config, args) -> None:
     markets = [m for m in ("NSE", "US", "HK") if cfg.get(f"markets.{m}.enabled")]
     n_trials = len(PATTERNS) * len(markets)
@@ -199,26 +223,7 @@ def cmd_pattern_lab(cfg: Config, args) -> None:
          "US: real past S&P 500 members on each date (incl. ones that later left). NSE/HK: today's list, but each",
          "month only the most-traded stocks at that time can be picked (no free list of past members).", ""]
     for m in markets:
-        c2 = Config(dict(cfg.data), cfg.path)
-        if UNIVERSE[m] == "us_500_history":
-            from ..data.universe import sp500_ever
-            c2.set(f"markets.{m}.universe", sp500_ever("2015-06-01"))
-        else:
-            c2.set(f"markets.{m}.universe", UNIVERSE[m])
-        c2.set("data.history_years", int(getattr(args, "years", 11)))   # ~10 years after the 1-year warm-up
-        pipe = Pipeline(c2)
-        _, panel, bench, _ = pipe.load_prices(m)
-        for k in ("open", "high", "low", "close"):
-            panel[k] = panel[k].ffill(limit=3)
-        panel["volume"] = panel["volume"].fillna(0)
-        mc = c2.market(m)
-        turnover = (panel["close"] * panel["volume"]).rolling(20, min_periods=15).mean()
-        elig = (turnover >= float(mc.get("min_avg_turnover", 0))) & (panel["close"] >= float(mc.get("min_price", 0)))
-        if UNIVERSE[m] == "us_500_history":
-            from ..data.universe import sp500_member_mask
-            elig &= sp500_member_mask(panel["close"].index, panel["close"].columns)
-        if m in TOP_BY_TURNOVER:
-            elig &= turnover.rank(axis=1, ascending=False) <= TOP_BY_TURNOVER[m]
+        panel, bench, elig = market_data(cfg, m, int(getattr(args, "years", 11)))
         sc = scores(panel, bench)
         bench_r = bench.pct_change(fill_method=None).fillna(0.0)
         dr = panel["close"].pct_change(fill_method=None)
