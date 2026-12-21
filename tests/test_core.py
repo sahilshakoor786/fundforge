@@ -530,3 +530,20 @@ def test_day_one_report_compares_with_the_index(tmp_path):
     out = market_summary(st, cfg, "NSE", fake)
     assert abs(out["bench_day_pct"] - (26000 / 25800 - 1)) < 1e-9
     assert abs(out["bench_total_pct"] - (26000 / 25800 - 1)) < 1e-9
+
+
+def test_lookahead_check_is_clean_and_catches_a_planted_leak(monkeypatch):
+    import fundforge.backtest.bias_check as bc
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic", "history_years": 3}})
+    cfg.set("markets.NSE.universe", "nse_large")
+    r = bc.check_market(cfg, "NSE", n_dates=4)
+    assert r["dates"] == 4 and r["biased"] == {}, r
+    real = bc.compute_features
+
+    def leaky(panel):
+        f = real(panel)
+        f["tomorrow"] = panel["close"].shift(-1) / panel["close"]     # peeks at the next day
+        return f
+    monkeypatch.setattr(bc, "compute_features", leaky)
+    r = bc.check_market(cfg, "NSE", n_dates=4)
+    assert "tomorrow" in r["biased"] and len(r["biased"]) == 1, r

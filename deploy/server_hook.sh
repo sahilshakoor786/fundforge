@@ -84,6 +84,10 @@ fi
 if ! grep -q "universe-lab v1" reports/universe_lab.txt 2>/dev/null && ! pgrep -f "[u]niverse-lab" >/dev/null; then
   nohup bash -c 'while pgrep -f "[m] fundforge -c config/paper_3day.yaml model-lab" >/dev/null; do sleep 30; done; sudo -u fundforge nice -n 15 .venv/bin/python -m fundforge -c config/paper_3day.yaml universe-lab > reports/universe_lab_log.txt 2>&1' >/dev/null 2>&1 &
 fi
+# Look-ahead check (idea from freqtrade's lookahead-analysis): once, low priority.
+if ! grep -q "lookahead-check v1" reports/lookahead_check.txt 2>/dev/null && ! pgrep -f "[l]ookahead-check" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG lookahead-check > reports/lookahead_check_log.txt 2>&1 &
+fi
 # Research (source check, news-event study, news-reaction model): restart only when its version changes.
 RV=$(cat deploy/research_version 2>/dev/null)
 if [ ! -f /opt/fundforge/.research_version ] && pgrep -f "[r]un_research.sh" >/dev/null; then

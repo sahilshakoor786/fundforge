@@ -186,6 +186,9 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/model_lab.txt")
     p = sub.add_parser("universe-lab", help="does the model do better choosing from more stocks (NIFTY 200)?")
     p.add_argument("--out", default="reports/universe_lab.txt")
+    p = sub.add_parser("lookahead-check", help="does any input peek at the future? (idea from freqtrade)")
+    p.add_argument("--out", default="reports/lookahead_check.txt")
+    p.add_argument("--dates", type=int, default=12)
     p = sub.add_parser("news-model", help="learn how prices reacted to headlines, test on unseen days")
     p.add_argument("--months", type=int, default=3); p.add_argument("--no-collect", action="store_true")
     p.add_argument("--out", default="reports/news_model.txt")
@@ -215,6 +218,9 @@ def main(argv=None) -> None:
     if args.cmd == "universe-lab":
         from .backtest.model_lab import cmd_universe_lab
         return cmd_universe_lab(cfg, args)
+    if args.cmd == "lookahead-check":
+        from .backtest.bias_check import cmd_lookahead_check
+        return cmd_lookahead_check(cfg, args)
     if args.cmd == "news-model":
         from .events.news_model import cmd_news_model
         return cmd_news_model(cfg, args)
