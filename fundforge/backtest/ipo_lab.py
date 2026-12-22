@@ -24,6 +24,7 @@ Data: ipoguru.in (its robots.txt allows this), one page every 3 seconds, each pa
 v3: works only from the pages already saved. The site answered "too many requests" after about 290 pages, so
 nothing more is fetched (nine 2026 IPOs missed during an outage stay out; three of them opened 60-75% up, so
 leaving them out makes 2026 look worse, not better). IPOs not listed yet are no longer read as listed.
+v4: same rules and decision; adds two checks on the winner (without its 3 best IPOs, and after 20% tax).
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "ipo-lab v3"
+VERSION = "ipo-lab v4"
 SITE = "https://www.ipoguru.in"
 UA = "FundForge/1.0 (personal research; +https://github.com/sahilshakoor786/fundforge)"
 FEE, PCT = 16.0, 0.004
@@ -232,7 +233,14 @@ def report(d: pd.DataFrame, note: str = "") -> str:
     best = max(sc, key=lambda k: sc[k][0])
     b = sc[best][1]
     ok = len(b) >= 10 and b.worth.mean() > 0 and tval(b.worth) >= 2
-    L += ["", f"  chosen on the years up to 2025: {best}  => 2026: {'PASS' if ok else 'fail'}", "",
+    L += ["", f"  chosen on the years up to 2025: {best}  => 2026: {'PASS' if ok else 'fail'}"]
+    for name, x in (("up to 2025", old[RULES[best](old)]), ("2026", b)):
+        z = x.sort_values("worth")["worth"]
+        cut = z.iloc[:-3]
+        L.append(f"    {name}: without its 3 best IPOs Rs {cut.mean():+.0f} each (t {tval(cut):.1f}); the 3 best gave "
+                 f"{z.iloc[-3:].sum() / max(z.sum(), 1e-9) * 100:.0f}% of the total; after 20% tax about Rs {z.mean() * 0.8:+.0f} each; "
+                 f"middle IPO Rs {z.median():+.0f}; opened below the issue price {(x.gain < 0).mean() * 100:.0f}%")
+    L += ["",
           "ACCOUNT TEST, Rs per year (lottery replayed 5,000 times)",
           f"  {'rule':<10} {'year':>5} {'money':>8} {'average':>8} {'bad luck':>9} {'middle':>7} {'good luck':>10} {'losing yr':>10} {'never drawn':>12} {'applied':>8} {'drawn':>6}"]
     for n in dict.fromkeys(["all", best]):
