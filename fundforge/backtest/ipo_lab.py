@@ -21,6 +21,7 @@ Known weak spot: the final big-fund number appears around 5 pm on the closing da
 decide, it is usually lower. JSW group IPOs are left out (Sahil works there).
 
 Data: ipoguru.in (its robots.txt allows this), one page every 3 seconds, each page fetched once and kept.
+v2: IPOs missed during a short outage of the site are read again (leaving them out would tilt the result).
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "ipo-lab v1"
+VERSION = "ipo-lab v2"
 SITE = "https://www.ipoguru.in"
 UA = "FundForge/1.0 (personal research; +https://github.com/sahilshakoor786/fundforge)"
 FEE, PCT = 16.0, 0.004
@@ -130,15 +131,22 @@ def collect(folder: Path, since: int, log=print) -> pd.DataFrame:
             page += 1
         todo = {r["slug"]: r for r in rows if r["listed"].year >= since and "jsw" not in r["slug"]}
         log(f"{len(todo)} listed IPOs found on {page} pages")
-        for i, (slug, r) in enumerate(sorted(todo.items(), key=lambda kv: kv[1]["listed"], reverse=True)):
+        order = sorted(todo.items(), key=lambda kv: kv[1]["listed"], reverse=True)
+        down = 0
+        for i, (slug, r) in enumerate(order + order):         # second round: only what failed the first time
             if slug in have:
                 continue
             try:
                 s = parse_subs(pg.get(f"/ipo-subscription/{slug}"))
+                down = 0
             except Blocked:
                 raise
-            except Exception as e:
-                log(f"{slug}: {e}")
+            except Exception as e:                            # site trouble: leave it alone for a minute
+                log(f"{slug}: {type(e).__name__}")
+                down += 1
+                if down >= 5:
+                    raise Blocked("site down")
+                time.sleep(60)
                 continue
             have[slug] = {**r, "listed": r["listed"].strftime("%Y-%m-%d"), **(s or {})}
             if i % 10 == 0:
