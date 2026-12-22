@@ -40,6 +40,17 @@ the P&L table first.
 - HK paper profit is not a real-life result: the lots it holds (100-400 shares) can't be bought for real
   (most of these trade in lots of 500-2,000) and the usual broker minimum is HK$18 an order.
 - US holds the S&P 500 fund from Tue 22 Dec 20:30 IST. India keeps its stocks until 6 Jan 2027, then a mix of
-  3 funds (NIFTY 50, Next 50, gold). HK keeps its stocks until 7 Jan, then the Hang Seng fund if one lot fits,
-  else cash. Reason: reports/reality_lab.txt and reports/fund_lab.txt.
+  3 funds (NIFTY 50, Next 50, gold). HK keeps its stocks until 7 Jan, then the Hang Seng fund 3115.HK (one lot
+  = ~HK$8,000, fits the account; 2800.HK did not). Reason: reports/reality_lab.txt and reports/fund_lab.txt.
 - Stock picking continues as no-money side tests (in each card) and in the separate news trader.
+
+## IPO desk (paper, own Rs 15,000) - in every report from Tue 22 Dec
+- Read reports/ipo_desk.txt (cron, weekdays 16:05 IST). Put it right after the country table: profit so far,
+  then "closing today: APPLY / SKIP <name>". Small investors can usually still apply until 5 pm.
+- Rule: big funds bid 10x or more AND 3x as hard as small investors. Tested in reports/ipo_lab.txt: 264 IPOs,
+  Sep 2024-Dec 2026. Picked on 2024-25, checked on 2026: about Rs 283 an application (t 3.4), Rs 194 without the
+  3 best. On Rs 15,000: 2025 avg +7,869, 2026 avg +8,868 (before tax), 1 in 33 years a loss in the replay.
+- Always say: paper only; needs Rs 15,000 (one lot), not 10,000; he must apply himself in his own broker/UPI app,
+  one application per PAN; the test covers a strong IPO market only (no bad market in it); not advice.
+- Never add JSW group IPOs. The IPO site asked for fewer visits: never run a big download from it again.
+- 117 timing rules in 22 countries (reports/world_lab.txt): none passed on 2013-2026.

@@ -1128,3 +1128,43 @@ def test_ipo_lab_reads_pages_and_prices_the_lottery():
     a = I.account(hot[hot.listed.dt.year == 2025], 1, 500)
     assert a["drawn"] <= a["applied"] <= 80 and a["mean"] > 0
     assert "2026: PASS" in I.report(pd.DataFrame(rows))
+
+
+def test_ipo_desk_applies_draws_and_sells_on_paper():
+    from datetime import date as D
+    from fundforge import ipo_desk as K
+
+    class Mem(dict):
+        def kv_get(self, k, default=None): return self.get(k, default)
+        def kv_set(self, k, v): self[k] = v
+
+    def listing(day2=""):
+        r = lambda s, n, w: f'<tr><td><a href="/ipo/{s}">{n} IPO</a></td><td>Closes today</td><td>{w}</td><td>27 shares ₹14,553</td><td>₹512-539</td></tr>'
+        return "<table>" + r("hot-ipo", "Hot", "18-22 Dec 2026") + r("crowd-ipo", "Crowd", "18 Dec – 22 Dec 2026") \
+            + r("later-ipo", "Later", "28-30 Dec 2026") + r("jsw-x-ipo", "JSW X", "18-22 Dec 2026") + day2 + "</table>"
+    live = lambda q, s: (f"<p>The Hot IPO has been subscribed <strong>50x</strong> times overall. Retail investors have shown interest with bids for "
+                         f"<strong>{s}x</strong> the shares available. Qualified Institutional Buyers (QIBs) have subscribed <strong>{q}x</strong>. "
+                         f"exactly <strong>1 lot (₹14,553)</strong></p>")
+
+    class P:
+        def __init__(self, d): self.d, self.asked = d, []
+        def get(self, path): self.asked.append(path); return self.d[path]
+    rows = K.closing_dates(listing(), D(2026, 12, 22))
+    assert {r["slug"]: r["closes"] for r in rows}["later-ipo"] == "2026-12-30" and rows[0]["name"] == "Hot"
+    st = Mem()
+    p = P({"/mainboard-ipos": listing(), "/ipo-subscription/hot-ipo": live(140, 4), "/ipo-subscription/crowd-ipo": live(40, 30),
+           "/ipo-subscription/jsw-x-ipo": live(200, 2)})
+    txt = K.run(st, p, D(2026, 12, 22))
+    d = {a["slug"]: a["decision"] for a in st["ipo_desk"]["apps"]}
+    assert d == {"hot-ipo": "APPLY", "crowd-ipo": "SKIP", "jsw-x-ipo": "SKIP"} and "APPLY Hot" in txt
+    assert K.busy(st["ipo_desk"]["apps"], D(2026, 12, 23))["slug"] == "hot-ipo"
+    done = ("<p>Hot IPO was subscribed 50 times when bidding closed on 22 Dec 2026: QIB 140x, NII 20x, Retail 4x.</p>"
+            "~100% chance per PAN 1 lot (₹14,553)")
+    out = '<tr><td><a href="/ipo/hot-ipo">Hot IPO</a></td><td>24 Dec 2026</td><td>₹539</td><td>₹700</td><td>+29.9%</td><td>50x</td><td>₹100 Cr</td></tr>'
+    txt = K.run(st, P({"/mainboard-ipos": "<table>" + out + "</table>", "/ipo-subscription/hot-ipo": done}), D(2026, 12, 24))
+    a = next(x for x in st["ipo_desk"]["apps"] if x["slug"] == "hot-ipo")
+    want = 14553 * 700 / 539
+    assert a["drawn"] and abs(a["money"] - (want - 14553 - 16 - 0.004 * want)) < 0.01 and "sold at listing" in txt
+    assert K.busy(st["ipo_desk"]["apps"], D(2026, 12, 24)) is None
+    lost = K.settle({"slug": "z", "decision": "APPLY", "closes": "2026-12-22"}, 0.0, None, None)
+    assert lost["money"] == 0 and not lost["drawn"]

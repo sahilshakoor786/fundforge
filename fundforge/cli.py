@@ -206,6 +206,8 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/world_lab.txt")
     p = sub.add_parser("ipo-lab", help="what is one small-investor IPO application worth, by rule?")
     p.add_argument("--out", default="reports/ipo_lab.txt"); p.add_argument("--since", type=int, default=2021)
+    p = sub.add_parser("ipo-desk", help="paper: apply to today's closing IPOs when the tested rule says so")
+    p.add_argument("--out", default="reports/ipo_desk.txt")
     p = sub.add_parser("preview", help="what each market would buy now with the live settings (no orders)")
     p.add_argument("--out", default="reports/preview.txt")
     p = sub.add_parser("strategy-lab", help="fair head-to-head of stock pickers and risk controls")
@@ -270,6 +272,9 @@ def main(argv=None) -> None:
     if args.cmd == "ipo-lab":
         from .backtest.ipo_lab import cmd_ipo_lab
         return cmd_ipo_lab(cfg, args)
+    if args.cmd == "ipo-desk":
+        from .ipo_desk import cmd_ipo_desk
+        return cmd_ipo_desk(cfg, args)
     if args.cmd == "preview":
         from .preview import cmd_preview
         return cmd_preview(cfg, args)
