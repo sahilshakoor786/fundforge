@@ -68,9 +68,11 @@ def affordable(targets: dict[str, float], equity: float, prices: dict[str, float
     and hand their weight to the remaining names, never above `max_pos`."""
     if allow_fractional or not targets or equity <= 0:
         return dict(targets)
+    from ..data.lots import as_lots
+    lots = as_lots(lot_size)
     held = held or set()
     keep = {t: w for t, w in targets.items()
-            if t in held or (prices.get(t) and w * equity >= prices[t] * lot_size)}
+            if t in held or (prices.get(t) and w * equity >= prices[t] * lots[t])}
     dropped = sum(w for t, w in targets.items() if t not in keep)
     if not keep or dropped <= 0:
         return keep
@@ -100,6 +102,8 @@ class PlannedOrder:
 def targets_to_orders(targets: dict[str, float], equity: float, prices: dict[str, float],
                       positions: dict[str, float], lot_size: int = 1, min_trade_pct: float = 0.01,
                       allow_fractional: bool = False, max_pos: float = 0.15) -> list[PlannedOrder]:
+    from ..data.lots import as_lots
+    lots = as_lots(lot_size)
     orders: list[PlannedOrder] = []
     targets = affordable(targets, equity, prices, lot_size, allow_fractional, max_pos,
                          held={t for t, q in positions.items() if q})
@@ -113,7 +117,7 @@ def targets_to_orders(targets: dict[str, float], equity: float, prices: dict[str
         if allow_fractional:
             tgt = round(want_val / px, 4)
         else:
-            tgt = math.floor(want_val / px / lot_size) * lot_size
+            tgt = math.floor(want_val / px / lots[t]) * lots[t]
         delta = tgt - cur
         if abs(delta) < 1e-9:
             continue

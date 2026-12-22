@@ -111,6 +111,10 @@ fi
 if ! grep -q "ledger-fix-1" reports/ledger_fix.txt 2>/dev/null; then
   sudo -u fundforge timeout 280 $PY -m fundforge -c $CFG remark --id ledger-fix-1 > reports/ledger_fix_log.txt 2>&1
 fi
+# Reality lab: the bot's own trading code on the real small account, after every fee (once).
+if ! grep -q "reality-lab v1" reports/reality_lab.txt 2>/dev/null && ! pgrep -f "fundforge.*[r]eality-lab" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG reality-lab > reports/reality_lab_log.txt 2>&1 &
+fi
 # Preview: what each market would buy now with the live settings (after every update, no orders).
 if ! pgrep -f "fundforge.*[p]review" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG preview > reports/preview_log.txt 2>&1 &

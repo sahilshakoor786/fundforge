@@ -32,6 +32,8 @@ markets:
       pattern: momentum_nse
       risk_control: trend
       weighting: equal
+      top_by_turnover: 120        # pick only among the 120 most-traded, exactly as tested
+      signal_weights: {ml: 1.0, sentiment: 0.0, manipulation_penalty: 1.0}   # news failed its test: no say in picks
       model:
         num_leaves: 7
         min_child_samples: 200
@@ -83,11 +85,14 @@ markets:
       pattern: momentum_nse
       risk_control: plain
       weighting: equal
+      top_by_turnover: 50
+      signal_weights: {ml: 1.0, sentiment: 0.0, manipulation_penalty: 1.0}
     starting_capital: 10000
     cost_bps_per_side: 20
     min_avg_turnover: 100000000
     min_price: 1
-    lot_size: 100
+    lot_size: 1000        # used only if a company is missing from the exchange's list
+    lots: hkex            # real board lots per company, from HKEX's own list
     force_rebalance_id: momentum-switch-1    # one extra rebalance into the new picks
     top_k: 5
     max_position_pct: 0.3

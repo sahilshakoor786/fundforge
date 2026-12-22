@@ -942,3 +942,56 @@ def test_close_job_waits_for_final_prices(tmp_path):
     finally:
         type(mk).now = keep
     assert e.store.equity_curve("NSE").empty                 # nothing wrong gets saved
+
+
+def test_real_lots_and_slot_size_for_a_small_account(tmp_path, monkeypatch):
+    from fundforge.data import lots as L
+    from fundforge.pipeline import Pipeline, compute_targets
+    from fundforge.strategy.portfolio import targets_to_orders
+    table = L.Lots(1000, {"AAA.HK": 400})
+    o = targets_to_orders({"AAA.HK": 0.5, "BBB.HK": 0.5}, 10000, {"AAA.HK": 5.0, "BBB.HK": 6.0}, {}, table, 0.01,
+                          max_pos=0.6)
+    assert {x.ticker: x.qty for x in o} == {"AAA.HK": 1200}      # 400s; one lot of BBB (6,000) doesn't fit
+    # India bug of 22 Dec: 5 slots of 19%, but the check allowed 25% -> one slot stayed empty
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}})
+    cfg.set("markets.NSE.universe", "nse_large")
+    cfg.set("markets.NSE.strategy.risk_control", "plain")
+    st = Pipeline(cfg).build("NSE")
+    d = st.panel["close"].index[-1]
+    elig = [t for t in st.panel["close"].columns if bool(st.eligible.loc[d].get(t, False))][:12]
+    st.panel["close"].loc[d, elig] = 500.0
+    st.panel["close"].loc[d, elig[0]] = 2_200.0                   # 22% of the account: above a 19% slot
+    t, _, _ = compute_targets(st, d, pd.Series(np.linspace(1, 0, 12), index=elig), set(), cfg, equity=10000)
+    assert elig[0] not in t and len(t) == 5
+
+
+def test_only_most_traded_stocks_can_be_picked_and_news_has_no_say():
+    from fundforge.pipeline import Pipeline, compute_targets, strategy_cfg
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}})
+    cfg.set("markets.NSE.universe", "nse_large")
+    cfg.set("markets.NSE.strategy.risk_control", "plain")
+    cfg.set("markets.NSE.strategy.top_by_turnover", 10)
+    assert strategy_cfg(cfg, "NSE")["signal_weights"]["sentiment"] == 0
+    st = Pipeline(cfg).build("NSE")
+    d = st.panel["close"].index[-1]
+    tov = (st.panel["close"] * st.panel["volume"]).iloc[-20:].mean()
+    top = set(tov.nlargest(10).index)
+    sc = pd.Series(np.linspace(1, 0, len(tov)), index=tov.sort_values().index)     # best score = least traded
+    t, _, _ = compute_targets(st, d, sc, set(), cfg, equity=1e7)
+    assert t and set(t) <= top
+
+
+def test_market_can_simply_hold_a_fund(tmp_path):
+    from fundforge.engine import Engine
+    from fundforge.pipeline import fund_of
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"},
+                                                           "db_path": str(tmp_path / "f.db")})
+    cfg.set("markets.NSE.universe", "nse_large")
+    cfg.set("markets.NSE.max_position_pct", 0.97)
+    cfg.set("markets.NSE.strategy", {"pattern": "fund:NIFTYBEES.NS", "risk_control": "plain", "weighting": "equal"})
+    e = Engine(cfg)
+    assert fund_of(cfg, "NSE") == "NIFTYBEES.NS"
+    out = e.job_rebalance("NSE")
+    pos = e.broker("NSE").positions()
+    assert set(pos) == {"NIFTYBEES.NS"} and out["targets"]["NIFTYBEES.NS"] == pytest.approx(0.95)
+    assert e.broker("NSE").cash() < 0.35 * 10000

@@ -61,7 +61,8 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
     o, c = state.panel["open"], state.panel["close"]
     dates = c.index[c.index >= pred_wide.index.min()]
     cost = float(mc.get("cost_bps_per_side", 10)) / 1e4
-    lot = int(mc.get("lot_size", 1))
+    from ..data.lots import lots_for
+    lot = lots_for(cfg, state.market)
     frac = bool(mc.get("allow_fractional", False))
     max_pos = float(market_param(cfg, state.market, "max_position_pct", "risk", 0.15))
     capital = float(mc.get("starting_capital", 100000))
@@ -112,7 +113,7 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
             for t, w in targets.items():
                 p = px_open.get(t, np.nan)
                 if p and not math.isnan(p) and p > 0:
-                    want[t] = round(w * eq_open / p, 4) if frac else math.floor(w * eq_open / p / lot) * lot
+                    want[t] = round(w * eq_open / p, 4) if frac else math.floor(w * eq_open / p / lot[t]) * lot[t]
             for t in list(shares):                                     # sells first
                 tgt = want.get(t, 0)
                 p = px_open.get(t, np.nan)
@@ -139,7 +140,7 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
                     if cur > 0 and q * p < band * eq_open:
                         continue
                     afford = (math.floor(cash / (p * (1 + cost)) * 1e4) / 1e4) if frac else \
-                        math.floor(cash / (p * (1 + cost)) / lot) * lot
+                        math.floor(cash / (p * (1 + cost)) / lot[t]) * lot[t]
                     q = min(q, afford)
                     if q <= 0:
                         continue
@@ -181,7 +182,7 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
         # 4) decide (every N days) using info up to today's close
         if i % every == 0 and d in pred_wide.index:
             scores = pred_wide.loc[d].dropna()
-            if len(scores) >= 5:
+            if len(scores) >= 5 or str(s.get("pattern", "")).startswith("fund:"):
                 scores = scores.drop(labels=[t for t, until in blocked.items() if until >= i and t in scores.index])
                 targets, table, banned = compute_targets(state, d, scores, set(shares) - stop_sells, cfg, equity=eq)
                 targets = {t: w for t, w in targets.items() if t not in stop_sells}

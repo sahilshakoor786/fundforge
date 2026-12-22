@@ -136,6 +136,8 @@ class Engine:
     def scores_now(self, m: str, state: MarketState, mdl: CrossSectionalRanker) -> tuple[pd.Timestamp, pd.Series]:
         from .pipeline import strategy_cfg
         pat = strategy_cfg(self.cfg, m).get("pattern")
+        if str(pat or "").startswith("fund:"):
+            return state.dates[-1], pd.Series({pat[5:]: 1.0})
         if pat == "ai_monthly":   # the strategy-lab AI: learns monthly from 25 measures, picks today
             from .backtest.pattern_lab import COST_PER_SIDE
             from .backtest.strategy_lab import ai_scores_now
@@ -247,8 +249,9 @@ class Engine:
             if held:
                 names = get_universe(self.cfg.market(m)["universe"])
                 acted = set(self.store.kv_get(f"shock_acted:{m}", []) or [])
+                from .pipeline import fund_of
                 for t in held:
-                    if t in queue or self._stop:
+                    if t in queue or self._stop or t == fund_of(self.cfg, m):   # one company's news can't sink a fund
                         continue
                     try:
                         items = self.news.fetch(t, names.get(t, t), m, 1)
@@ -351,6 +354,9 @@ class Engine:
         if not rec or rec.get("month") != f"{d.year}-{d.month:02d}":
             cols = state.panel["close"].columns
             elig = state.eligible.iloc[-1].reindex(cols).fillna(False).astype(bool)
+            from .pipeline import fund_of
+            if fund_of(self.cfg, m) in elig.index:
+                elig[fund_of(self.cfg, m)] = False                 # the side test is about stocks
             if m in TOP_BY_TURNOVER:
                 tov = (state.panel["close"] * state.panel["volume"]).rolling(20, min_periods=15).mean().iloc[-1]
                 elig &= tov.rank(ascending=False).reindex(cols) <= TOP_BY_TURNOVER[m]
@@ -576,7 +582,8 @@ class Engine:
                     targets.pop(t, None)
             from .data.universe import get_universe
             names = get_universe(self.cfg.market(m)["universe"])
-            for t in [x for x in targets if held_q.get(x, 0) <= 0]:   # new buys: check today's news first
+            from .pipeline import fund_of
+            for t in [x for x in targets if held_q.get(x, 0) <= 0 and x != fund_of(self.cfg, m)]:   # check today's news
                 why = self.confirmed_bad_news(m, t, names.get(t, t))
                 if why:
                     targets.pop(t, None)
@@ -597,7 +604,8 @@ class Engine:
         equity, cash = b.equity(prices), b.cash()
         if not flatten:
             self.risk.intraday_check(m, equity, day)
-        orders = targets_to_orders(targets, equity, prices, held_q, int(mc.get("lot_size", 1)),
+        from .data.lots import lots_for
+        orders = targets_to_orders(targets, equity, prices, held_q, lots_for(self.cfg, m),
                                    float(self.cfg.get("strategy.rebalance_band", 0.03)),
                                    bool(mc.get("allow_fractional", False)),
                                    float(market_param(self.cfg, m, "max_position_pct", "risk", 0.15)))
@@ -619,7 +627,8 @@ class Engine:
         decision = self.risk.check_orders(m, orders, equity, cash, held_q, last_close, data_age, day,
                                           float(mc.get("cost_bps_per_side", 10)),
                                           bool(mc.get("allow_fractional", False)),
-                                          max_position_pct=float(market_param(self.cfg, m, "max_position_pct", "risk", 0.15)))
+                                          max_position_pct=float(market_param(self.cfg, m, "max_position_pct", "risk", 0.15)),
+                                          lots=lots_for(self.cfg, m))
         ts = f"{day}T12:00:00+00:00" if self.sim_date else None
         placed = []
         for o in decision.approved:

@@ -198,6 +198,8 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/email.html")
     p = sub.add_parser("remark", help="correct the saved daily numbers with real closing prices")
     p.add_argument("--id", default="remark"); p.add_argument("--out", default="reports/ledger_fix.txt")
+    p = sub.add_parser("reality-lab", help="what would this small account really have earned, after every fee?")
+    p.add_argument("--out", default="reports/reality_lab.txt")
     p = sub.add_parser("preview", help="what each market would buy now with the live settings (no orders)")
     p.add_argument("--out", default="reports/preview.txt")
     p = sub.add_parser("strategy-lab", help="fair head-to-head of stock pickers and risk controls")
@@ -250,6 +252,9 @@ def main(argv=None) -> None:
     if args.cmd == "remark":
         from .remark import cmd_remark
         return cmd_remark(cfg, args)
+    if args.cmd == "reality-lab":
+        from .backtest.reality_lab import cmd_reality_lab
+        return cmd_reality_lab(cfg, args)
     if args.cmd == "preview":
         from .preview import cmd_preview
         return cmd_preview(cfg, args)

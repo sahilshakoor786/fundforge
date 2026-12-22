@@ -72,13 +72,16 @@ class Pipeline:
     def load_prices(self, market: str, end: date | None = None) -> tuple[dict, pd.DataFrame, pd.Series, dict]:
         mc = self.cfg.market(market)
         names = get_universe(mc["universe"])
+        fund = fund_of(self.cfg, market)
+        if fund:
+            names = {**names, fund: "index fund"}
         years = int(self.cfg.get("data.history_years", 6))
         end = end or date.today()
         start = end - timedelta(days=int(365.25 * years))
         tickers = list(names)
         bench_t = mc.get("benchmark")
-        hist = self.provider.history(tickers + ([bench_t] if bench_t else []), start, end)
-        bench_df = hist.pop(bench_t, None) if bench_t else None
+        hist = self.provider.history(tickers + ([bench_t] if bench_t and bench_t not in tickers else []), start, end)
+        bench_df = (hist.get(bench_t) if bench_t == fund else hist.pop(bench_t, None)) if bench_t else None
         hist = {t: df for t, df in hist.items() if t in names and len(df) > 260}
         panel = to_panel(hist)
         idx = panel["close"].index
@@ -191,6 +194,12 @@ def spike_flags(state: MarketState, d: pd.Timestamp, universe: list[str]) -> set
     return out
 
 
+def fund_of(cfg: Config, market: str) -> str | None:
+    """Ticker when this market simply holds a fund (strategy.pattern: "fund:SPY"), else None."""
+    pat = str(strategy_cfg(cfg, market).get("pattern") or "")
+    return pat[5:] if pat.startswith("fund:") else None
+
+
 def risk_exposure(state: MarketState, d: pd.Timestamp, control: str) -> float:
     """How much of the money may be invested: 'brake' (market trend and calm), 'trend' (all in only
     above the 200-day average), 'plain'/'vol' (all in; 'vol' scales afterwards by the picks' risk)."""
@@ -224,9 +233,22 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
     r = cfg.get("risk", {})
     sv = cfg.get("surveillance", {})
     m = state.market
+    fund = fund_of(cfg, m)
+    if fund:                                    # hold one fund; the risk rule decides how much
+        w = float(r.get("max_gross_exposure", 0.95)) * risk_exposure(
+            state, d, strategy_cfg(cfg, m).get("risk_control", "plain"))
+        t = {fund: w} if w > 0 else {}
+        return t, pd.DataFrame({"ml": [1.0], "sentiment": [np.nan], "manipulation": [np.nan], "combined": [1.0],
+                                "target_weight": [w], "flags": [""]}, index=[fund]), {}
     exclusions = {x.upper() for x in (exclusions if exclusions is not None else r.get("exclusions", []))}
 
     elig_row = state.eligible.loc[d] if d in state.eligible.index else pd.Series(False, index=ml_scores.index)
+    sm = strategy_cfg(cfg, m)
+    top_tov = int(sm.get("top_by_turnover", 0) or 0)
+    if top_tov and d in state.panel["close"].index:      # pick only among the most-traded, exactly as tested
+        i = state.panel["close"].index.get_loc(d)
+        tov = (state.panel["close"].iloc[max(0, i - 19):i + 1] * state.panel["volume"].iloc[max(0, i - 19):i + 1]).mean()
+        elig_row = elig_row & (tov.rank(ascending=False).reindex(elig_row.index) <= top_tov)
     universe = [t for t in ml_scores.index if bool(elig_row.get(t, False)) or t in held]
     ml = ml_scores.reindex(universe)
     sent = state.news["sentiment"].loc[d].reindex(universe) if d in state.news["sentiment"].index else None
@@ -241,30 +263,33 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
     # not eligible anymore (illiquid/cheap) -> no new buys, but keep scoring held names
     not_elig = {t for t in universe if not bool(elig_row.get(t, False))}
 
-    # small accounts: a stock whose single share (or HK lot) costs more than one position slot
-    # can't be bought - skip it so the next-best affordable stock gets the slot
-    too_dear: set[str] = set()
-    mc = cfg.market(m)
-    if equity and not mc.get("allow_fractional", False) and d in state.panel["close"].index:
-        lot = int(mc.get("lot_size", 1))
-        slot = float(equity) * float(market_param(cfg, m, "max_position_pct", "risk", 0.15))
-        px = state.panel["close"].loc[d]
-        too_dear = {t for t in universe if t not in held and float(px.get(t, np.nan)) * lot > slot}
-
-    combined = combine_signals(ml, sent, manip_now, s.get("signal_weights", {}))
-    vol = state.feats["vol_60"].loc[d].reindex(universe) if d in state.feats["vol_60"].index else pd.Series(dtype=float)
-    sm = strategy_cfg(cfg, m)
     control = sm.get("risk_control", "brake")
     expo = risk_exposure(state, d, control)
     gross = float(r.get("max_gross_exposure", 0.95)) * expo
+    k = effective_top_k(cfg, m, equity, gross)
+    max_pos = float(market_param(cfg, m, "max_position_pct", "risk", 0.15))
+    # small accounts: a stock whose single share (or HK lot) costs more than its slot can't be
+    # bought - skip it so the next-best affordable stock gets the slot
+    too_dear: set[str] = set()
+    mc = cfg.market(m)
+    if equity and not mc.get("allow_fractional", False) and d in state.panel["close"].index:
+        from .data.lots import lots_for
+        lots = lots_for(cfg, m)
+        share = min(max_pos, gross / k) if sm.get("weighting") == "equal" and gross > 0 else max_pos
+        slot = float(equity) * share * 0.98                 # a little room: the price moves before we buy
+        px = state.panel["close"].loc[d]
+        too_dear = {t for t in universe if t not in held and float(px.get(t, np.nan)) * lots[t] > slot}
+
+    combined = combine_signals(ml, sent, manip_now, sm.get("signal_weights", {}))
+    vol = state.feats["vol_60"].loc[d].reindex(universe) if d in state.feats["vol_60"].index else pd.Series(dtype=float)
     from .data.universe import SECTORS
     targets = select_and_weight(
         combined, vol, held=held - banned_all,
         banned=banned_all | (not_elig - held) | (spikes - held) | too_dear,
         sectors=SECTORS, max_per_sector=int(s.get("max_per_sector", 0) or 0),
-        top_k=effective_top_k(cfg, m, equity, gross), hold_buffer=float(s.get("hold_buffer", 2.0)),
+        top_k=k, hold_buffer=float(sm.get("hold_buffer", 2.0)),
         weighting=sm.get("weighting", "inverse_vol"),
-        max_pos=float(market_param(cfg, m, "max_position_pct", "risk", 0.15)),
+        max_pos=max_pos,
         gross=gross,
     )
     if control == "vol" and targets:   # never take more risk than the index (strategy-lab 'vol')

@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..data.lots import lots_for
 from ..data.prices import YFinanceProvider
 from ..execution.paper import PaperBroker
 from ..markets import Market
@@ -317,7 +318,7 @@ class EventTrader:
         equity = br.cash() + sum(q * (self._price(t) or 0) for t, q in pos.items())
         budget = min(br.cash() * 0.98, equity * float(mc.get("position_pct", 0.2)))
         qty = budget / px
-        lot = int(self.cfg.market(m).get("lot_size", 1) or 1)
+        lot = lots_for(self.cfg, m)[e["ticker"]]
         qty = math.floor(qty * 1e4) / 1e4 if mc.get("fractional") else math.floor(qty / lot) * lot
         if qty <= 0:
             self._log_line(m, f"SKIP {e['ticker']}: price {px:,.2f} too high for budget {budget:,.0f}")

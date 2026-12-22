@@ -118,7 +118,7 @@ class RiskManager:
     def check_orders(self, market: str, orders: list[PlannedOrder], equity: float, cash: float,
                      positions: dict[str, float], last_close: dict[str, float],
                      data_age_days: float, day: str, cost_bps: float = 10.0,
-                     fractional: bool = False, max_position_pct: float | None = None) -> RiskDecision:
+                     fractional: bool = False, max_position_pct: float | None = None, lots=1) -> RiskDecision:
         dec = RiskDecision()
         buy_ok, why = self.can_buy(market, day)
         if data_age_days > self.c.get("stale_data_days", 4):
@@ -138,9 +138,12 @@ class RiskManager:
         cost = cost_bps / 1e4
         avail = cash
 
-        def _fit(value: float, px: float) -> float:
+        from ..data.lots import as_lots
+        lot_of = as_lots(lots)
+
+        def _fit(value: float, px: float, t: str = "") -> float:
             q = max(value, 0) / px
-            return math.floor(q * 1e4) / 1e4 if fractional else float(math.floor(q))
+            return math.floor(q * 1e4) / 1e4 if fractional else float(math.floor(q / lot_of[t]) * lot_of[t])
 
         for o in orders:
             if used + len(dec.approved) >= max_orders:
@@ -173,7 +176,7 @@ class RiskManager:
                 continue
             val = o.qty * o.ref_price
             if val > max_ord_val:
-                q = _fit(max_ord_val, o.ref_price)
+                q = _fit(max_ord_val, o.ref_price, o.ticker)
                 if q <= 0:
                     dec.rejected.append((o, f"order value {val:,.0f} exceeds limit {max_ord_val:,.0f}"))
                     continue
@@ -183,7 +186,7 @@ class RiskManager:
             cur_val = positions.get(o.ticker, 0.0) * o.ref_price
             room = max_pos_val * 1.02 - cur_val
             if val > room:
-                new_qty = _fit(room, o.ref_price)
+                new_qty = _fit(room, o.ref_price, o.ticker)
                 if new_qty <= 0:
                     dec.rejected.append((o, "position limit"))
                     continue
@@ -191,7 +194,7 @@ class RiskManager:
                 o.reason += " (cut to position limit)"
             spend_cap = avail - min_cash
             if val * (1 + cost) > spend_cap:
-                new_qty = _fit(spend_cap, o.ref_price * (1 + cost))
+                new_qty = _fit(spend_cap, o.ref_price * (1 + cost), o.ticker)
                 if new_qty <= 0:
                     dec.rejected.append((o, "insufficient cash (keeping cash buffer)"))
                     continue
