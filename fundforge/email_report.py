@@ -89,7 +89,17 @@ def _vs_index(s: dict) -> str:
             f"<b style='color:{_col(gap)}'>{verdict}</b>")
 
 
-def _market_card(s: dict) -> str:
+def _when(day, latest) -> str:
+    """'today', or 'Mon 21 Dec' for a market whose newest close is an earlier day than the report."""
+    if not day or not latest or str(day) == str(latest):
+        return "today"
+    from datetime import date
+    d = date.fromisoformat(str(day))
+    return f"{d:%a} {d.day} {d:%b}"
+
+
+def _market_card(s: dict, latest: str | None = None, tests: bool = True) -> str:
+    when = _when(s.get("day"), latest)
     cur, m = s.get("currency", ""), s["market"]
     eq, cash = _num(s.get("equity")) or 0, _num(s.get("cash")) or 0
     invested = (1 - cash / eq) if eq else 0
@@ -123,7 +133,7 @@ def _market_card(s: dict) -> str:
     <td style='font-size:15px;font-weight:600;color:{INK}'>{_e(MARKET_NAME.get(m, m))}</td>
     <td align='right' style='font-size:20px;font-weight:700;color:{INK}'>{money(eq, cur)}</td></tr>
    <tr><td style='font-size:12px;color:{GREY}'>started with {money(s.get('starting_capital'), cur)}</td>
-    <td align='right' style='font-size:14px;color:{_col(s.get("day_pnl"))}'><b>{money(s.get("day_pnl"), cur, sign=True, dec=2)}</b> today ({pct(s.get("day_pct"))})</td></tr>
+    <td align='right' style='font-size:14px;color:{_col(s.get("day_pnl"))}'><b>{money(s.get("day_pnl"), cur, sign=True, dec=2)}</b> {when} ({pct(s.get("day_pct"))})</td></tr>
    </table></td></tr>
   <tr><td style='padding:4px 16px;font-size:12px;color:{INK}'>{_vs_index(s)}</td></tr>
   <tr><td style='padding:2px 16px 8px 16px;font-size:12px;color:{GREY}'>
@@ -137,7 +147,7 @@ def _market_card(s: dict) -> str:
     {holdings}
    </table></td></tr>
   {f"<tr><td style='padding:0 16px 12px 16px'><div style='font-size:11px;color:{GREY};margin-bottom:2px'>TRADES</div>{''.join(trades)}</td></tr>" if trades else ""}
-  {_shadow_row(s)}
+  {_shadow_row(s) if tests else ""}
  </table></td></tr>"""
 
 
@@ -182,7 +192,7 @@ def _shadow_row(s: dict) -> str:
             f"<div style='font-size:11px;margin-bottom:2px'>SIDE TESTS, NO MONEY</div>{lines}</td></tr>")
 
 
-def _news_rows(news: list[dict]) -> str:
+def _news_rows(news: list[dict], latest: str | None = None) -> str:
     if not news:
         return ""
     rows = []
@@ -192,7 +202,7 @@ def _news_rows(news: list[dict]) -> str:
         n_tr = len([o for o in s.get("orders") or [] if str(o.get("status", "")).lower() in ("filled", "submitted")])
         rows.append(
             f"<tr><td style='padding:6px 0;border-top:1px solid {LINE}'>{_e(MARKET_NAME.get(m, m))}"
-            f"<div style='font-size:11px;color:{GREY}'>{held} · {n_tr} trade{'s' if n_tr != 1 else ''} today</div></td>"
+            f"<div style='font-size:11px;color:{GREY}'>{held} · {n_tr} trade{'s' if n_tr != 1 else ''} {_when(s.get('day'), latest)}</div></td>"
             f"<td align='right' style='padding:6px 0;border-top:1px solid {LINE}'>{money(s.get('equity'), cur)}</td>"
             f"<td align='right' style='padding:6px 0;border-top:1px solid {LINE};color:{_col(s.get('total_pnl'))}'>"
             f"{money(s.get('total_pnl'), cur, sign=True, dec=2)}<div style='font-size:11px'>{pct(s.get('total_pct'))}</div></td></tr>")
@@ -296,10 +306,15 @@ def _summary_table(main: list[dict], news: list[dict], fx: dict | None) -> str:
 
 
 def render_email(main: list[dict], news: list[dict] | None = None, title: str = "", fx: dict | None = None,
-                 log_url: str = "") -> str:
+                 log_url: str = "", notes: list[str] | None = None, tests: bool = True) -> str:
     news = news or []
+    latest = max((str(s.get("day")) for s in main + news if s.get("day")), default=None)
     hero = _summary_table(main, news, fx)
-    cards = "".join(_market_card(s) for s in main)
+    cards = "".join(_market_card(s, latest, tests) for s in main)
+    lines = "".join(f"<div style='padding:2px 0'>{_e(n)}</div>" for n in notes or [])
+    note = (f"<tr><td style='padding:0 0 14px 0'><table width='100%' cellpadding='0' cellspacing='0' style='background:#fffbeb;"
+            f"border:1px solid #fde68a;border-radius:10px'><tr><td style='padding:10px 16px;font-size:12px;color:#78350f'>"
+            f"{lines}</td></tr></table></td></tr>") if lines else ""
     link = (f"<a href='{_e(log_url)}' style='color:{GREY}'>Full daily log</a> · " if log_url else "")
     return f"""<!doctype html><html><body style='margin:0;padding:0;background:{BG}'>
 <table width='100%' cellpadding='0' cellspacing='0' style='background:{BG}'><tr><td align='center' style='padding:16px 8px'>
@@ -309,13 +324,15 @@ def render_email(main: list[dict], news: list[dict] | None = None, title: str = 
    <td style='font-size:18px;font-weight:700'>FundForge</td>
    <td align='right'><span style='font-size:11px;padding:3px 8px;border-radius:10px;background:#fef3c7;color:#92400e'>PRETEND MONEY</span></td></tr>
    <tr><td colspan='2' style='font-size:13px;color:{GREY}'>{_e(title)}</td></tr></table></td></tr>
- {hero}{cards}{_news_rows(news)}
+ {hero}{note}{cards}{_news_rows(news, latest)}
  <tr><td style='padding:4px 2px;font-size:11px;color:{GREY}'>{link}Paper trading only — no real orders are placed.</td></tr>
 </table></td></tr></table></body></html>"""
 
 
 def subject_line(main: list[dict], title: str) -> str:
-    parts = [f"{MARKET_NAME.get(s['market'], s['market'])} {pct(s.get('day_pct'))}" for s in main]
+    latest = max((str(s.get("day")) for s in main if s.get("day")), default=None)
+    parts = [f"{MARKET_NAME.get(s['market'], s['market'])} {pct(s.get('day_pct'))}"
+             + ("" if _when(s.get("day"), latest) == "today" else f" ({_when(s.get('day'), latest).split()[0]})") for s in main]
     return f"FundForge {title}: " + " · ".join(parts)
 
 
@@ -328,5 +345,5 @@ def cmd_email_render(cfg, args) -> None:
         return out
     main, news = load(args.main), load(args.news)
     fx = json.loads(args.fx) if args.fx else None
-    Path(args.out).write_text(render_email(main, news, args.title, fx, args.log_url), encoding="utf-8")
+    Path(args.out).write_text(render_email(main, news, args.title, fx, args.log_url, args.note, args.tests), encoding="utf-8")
     print(subject_line(main, args.title))

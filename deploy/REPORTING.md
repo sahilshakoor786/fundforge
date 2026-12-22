@@ -20,6 +20,8 @@ holdings with their P&L, trades. No research notes, no fix lists, no explanation
      --fx '{"USD": <rate>, "HKD": <rate>}' --log-url https://claude.ai/artifact/QwfkwASr9nZCHr3N5jLikd \
      --out /home/claude/mail/dayN.html
    ```
+   Add `--note "..."` (repeatable) for the few lines he must know: a correction, "Hong Kong's gain could not be made
+   for real at this size", the IPO desk result. Side tests are left out unless `--tests` is given.
    It prints the subject line. Check the look once with headless chrome
    (`google-chrome --headless=new --no-sandbox --window-size=420,1500 --screenshot=... file://...`).
 4. Send with Gmail `send_message` to sahilshakoor@gmail.com: `subject` = the printed line,

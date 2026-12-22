@@ -195,6 +195,8 @@ def main(argv=None) -> None:
     p.add_argument("--title", default="")
     p.add_argument("--fx", default="", help='e.g. {"USD": 90.1, "HKD": 11.6}')
     p.add_argument("--log-url", default="")
+    p.add_argument("--note", action="append", default=[], help="a short line under the money table (repeatable)")
+    p.add_argument("--tests", action="store_true", help="also show the no-money side tests")
     p.add_argument("--out", default="reports/email.html")
     p = sub.add_parser("remark", help="correct the saved daily numbers with real closing prices")
     p.add_argument("--id", default="remark"); p.add_argument("--out", default="reports/ledger_fix.txt")

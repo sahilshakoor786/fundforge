@@ -1171,3 +1171,14 @@ def test_ipo_desk_applies_draws_and_sells_on_paper():
     assert "NOT CHECKED" in K.run(Mem(), No(), D(2026, 12, 22))
     lost = K.settle({"slug": "z", "decision": "APPLY", "closes": "2026-12-22"}, 0.0, None, None)
     assert lost["money"] == 0 and not lost["drawn"]
+
+
+def test_email_never_calls_an_older_session_today():
+    from fundforge.email_report import render_email, subject_line
+    a = {"market": "NSE", "currency": "INR", "starting_capital": 10000, "day": "2026-12-22", "equity": 9938, "cash": 2488,
+         "day_pnl": -32.58, "day_pct": -0.0033, "total_pnl": -62, "total_pct": -0.0062, "positions": [], "orders": []}
+    b = {**a, "market": "US", "currency": "USD", "day": "2026-12-21", "bounce_shadow": {"since": "2026-12-22", "trades": 0}}
+    h = render_email([a, b], [], "Day 2", {"USD": 92.66}, notes=["Correction <x>"], tests=False)
+    assert "</b> today" in h and "</b> Mon 21 Dec" in h and "Correction &lt;x&gt;" in h and "SIDE TESTS" not in h
+    assert "SIDE TESTS" in render_email([a, b], [], "Day 2", {"USD": 92.66})
+    assert "(Mon)" in subject_line([a, b], "Day 2")
