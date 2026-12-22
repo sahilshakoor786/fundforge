@@ -65,3 +65,12 @@ the P&L table first.
 - IPO desk: if the site refuses the server, search the web at ~4:10 pm for each main-board IPO closing that day, put QIB
   and retail demand, the time seen and the source in config/ipo_seen.json, commit before 5 pm. After listing add odds,
   open and issue there too.
+
+## Real money (prepared 22 Dec, NOT started)
+- fundforge/real.py: plans, checks and slips only. In live mode every order goes through AskFirst: it is written as a
+  slip and never sent. There is no switch to skip that. Claude never moves money, logs in or presses buy.
+- reports/real_plan.txt: the two purchase steps, the exact transfer amounts and yearly charges by broker.
+- Order of steps: small test (one unit of each fund, then Rs 100 sent back to the bank), then the rest; IPO only after 10
+  paper applications. US real money not before about Rs 1 lakh (a Rs 10,000 transfer costs ~11%). Hong Kong: not for real.
+- IPO desk looks twice: 14:40 (could be done for real; brokers want it before 3 pm) and 16:05 (APPLY then is marked LATE).
+- Personal amounts go only in his private money-book Sheet, never in this public repo or on the server's web page.

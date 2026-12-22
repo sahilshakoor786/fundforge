@@ -1,6 +1,8 @@
 """`ipo-desk`: the one rule that passed (reports/ipo_lab.txt), run on paper with its own Rs 15,000.
 
-Every weekday at 4:05 pm, when big funds have finished bidding (they stop at 4 pm, small investors at 5 pm):
+Two looks every weekday. 2:40 pm: brokers want applications before 3 pm on the last day (later ones go through only
+if possible), so an APPLY here could really have been done. 4:05 pm: big funds have finished bidding (they stop at
+4 pm); an APPLY that appears only now is marked LATE, because in real life it might not have gone through.
   1. which main-board IPOs close today?
   2. APPLY for one lot only if big funds bid at least 10 times their shares AND at least 3 times as hard as
      small investors; one application at a time (two on one day: the one big funds want more).
@@ -110,12 +112,14 @@ def by_hand(apps: list[dict], seen: list[dict], today: date) -> None:
                 yes, why = False, f"rule says yes, but the money is still in {b['name']}"
             a = {k: i.get(k) for k in ("slug", "name", "closes", "qib", "retail", "lot")}
             a.update(decision="APPLY" if yes else "SKIP", why=why, source=i.get("source"), seen=i["seen"])
+            if yes:
+                a["late"] = t.date() == end and t.hour >= 15
             apps.append(a)
         if a["decision"] == "APPLY" and "money" not in a and i.get("odds") is not None:
             settle(a, float(i["odds"]), i.get("open"), i.get("issue"))
 
 
-def run(store, pages, today: date, open_now: bool = True, seen: list[dict] = ()) -> str:
+def run(store, pages, today: date, open_now: bool = True, seen: list[dict] = (), early: bool = False) -> str:
     desk = store.kv_get("ipo_desk") or {"since": today.isoformat(), "apps": []}
     apps, notes, left = desk["apps"], [], 7
     by_hand(apps, list(seen), today)
@@ -135,7 +139,8 @@ def run(store, pages, today: date, open_now: bool = True, seen: list[dict] = ())
             if odds is not None:
                 r = listed.get(a["slug"])
                 settle(a, odds, r and r["open"], r and r["issue"])
-        known = {a["slug"] for a in apps}
+        waiting = {a["slug"]: a for a in apps if a["decision"] == "WAIT"}
+        known = {a["slug"] for a in apps if a["decision"] != "WAIT"}
         rows = closing_dates(page, today)
         if not rows:
             notes.append("could not read any bidding dates on the list page")
@@ -149,8 +154,16 @@ def run(store, pages, today: date, open_now: bool = True, seen: list[dict] = ())
                 notes.append(f"{i['name']}: demand not readable, skipped")
                 continue
             yes, why = decide(s["qib"], s["retail"], i["slug"])
-            new.append({**i, "qib": s["qib"], "retail": s["retail"], "lot": s.get("lot") or i["lot"],
-                        "decision": "APPLY" if yes else "SKIP", "why": why})
+            first = waiting.get(i["slug"])
+            if first:
+                apps.remove(first)
+            a = {**i, "qib": s["qib"], "retail": s["retail"], "lot": s.get("lot") or i["lot"],
+                 "decision": "APPLY" if yes else "WAIT" if early and "jsw" not in i["slug"] else "SKIP", "why": why}
+            if first:
+                a["early"] = {"qib": first["qib"], "retail": first["retail"]}
+            if yes:
+                a["late"] = not early
+            new.append(a)
         for a in sorted(new, key=lambda x: -x["qib"]):
             if a["decision"] == "APPLY":
                 b = busy(apps, today)
@@ -174,11 +187,14 @@ def render(desk: dict, today: date, notes: list[str] = ()) -> str:
     L = [f"IPO DESK (paper, own Rs {POT:,.0f}) checked {today.isoformat()}",
          f"  profit since {desk['since']}: Rs {sum(a['money'] for a in done):+,.0f}   applied {len(did)}, drawn "
          f"{sum(1 for a in did if a.get('drawn'))}, waiting {len(did) - len(done)}"]
+    real = [a for a in done if not a.get("late")]
+    if any(a.get("late") for a in did):
+        L.append(f"  of that, from applications that were possible before 3 pm: Rs {sum(a['money'] for a in real):+,.0f}")
     now = [a for a in apps if a["closes"] == today.isoformat()]
     unread = any("no check today" in n or "check failed" in n or "could not read" in n for n in notes)
     L.append("  closing today: " + ("" if now else "NOT CHECKED (see note)" if unread else "none"))
     for a in now:
-        L.append(f"    {a['decision']:<5} {a['name']}: big funds {a['qib']:.1f}x, small investors {a['retail']:.1f}x, "
+        L.append(f"    {a['decision']:<5}{' (LATE)' if a.get('late') else ''} {a['name']}: big funds {a['qib']:.1f}x, small investors {a['retail']:.1f}x, "
                  f"one lot Rs {a['lot'] or 0:,.0f} - {a['why']}")
     old = [a for a in did if a["closes"] != today.isoformat()][-6:]
     if old:
@@ -197,6 +213,6 @@ def cmd_ipo_desk(cfg, args) -> None:
     now = datetime.now(ZoneInfo("Asia/Kolkata"))
     f = Path("config/ipo_seen.json")
     seen = json.loads(f.read_text())["ipos"] if f.exists() else []
-    txt = run(Engine(cfg).store, Pages(Path("data/ipo")), now.date(), open_now=now.hour < 17, seen=seen)
+    txt = run(Engine(cfg).store, Pages(Path("data/ipo")), now.date(), open_now=now.hour < 17, seen=seen, early=args.early)
     Path(args.out).write_text(txt)
     print(txt)

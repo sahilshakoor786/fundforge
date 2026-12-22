@@ -210,9 +210,12 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/ipo_lab.txt"); p.add_argument("--since", type=int, default=2021)
     p = sub.add_parser("ipo-desk", help="paper: apply to today's closing IPOs when the tested rule says so")
     p.add_argument("--out", default="reports/ipo_desk.txt")
+    p.add_argument("--early", action="store_true", help="the 2:40 pm look: say APPLY only if the rule already passes")
     p = sub.add_parser("loss-lab", help="how often the bot's own funds show a loss, by holding time")
     p.add_argument("--out", default="reports/loss_lab.txt")
     sub.add_parser("why", help="profit so far split into what the shares did and what trading cost, per trade")
+    p = sub.add_parser("real-plan", help="what a real-money start would buy, cost and need as a transfer (places nothing)")
+    p.add_argument("--budget", type=float, default=10000); p.add_argument("--out", default="reports/real_plan.txt")
     p = sub.add_parser("preview", help="what each market would buy now with the live settings (no orders)")
     p.add_argument("--out", default="reports/preview.txt")
     p = sub.add_parser("strategy-lab", help="fair head-to-head of stock pickers and risk controls")
@@ -286,6 +289,9 @@ def main(argv=None) -> None:
     if args.cmd == "why":
         from .why import cmd_why
         return cmd_why(cfg, args)
+    if args.cmd == "real-plan":
+        from .real import cmd_real_plan
+        return cmd_real_plan(cfg, args)
     if args.cmd == "preview":
         from .preview import cmd_preview
         return cmd_preview(cfg, args)

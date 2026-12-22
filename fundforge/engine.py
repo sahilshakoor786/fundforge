@@ -74,6 +74,11 @@ class Engine:
             return False, "live gate not passed:\n" + report
         return True, ""
 
+    def ask_first(self, b: Broker) -> Broker:
+        """Real money: every order becomes a slip that waits for Sahil. There is no switch to skip this."""
+        from .real import AskFirst
+        return AskFirst(b, self.cfg.resolve("data/real"), notify=self.notifier.send)
+
     def broker(self, m: str) -> Broker:
         if m in self._brokers:
             return self._brokers[m]
@@ -87,9 +92,11 @@ class Engine:
         if kind == "alpaca":
             from .execution.alpaca import AlpacaBroker
             b: Broker = AlpacaBroker(m, live=live, throttle=self.throttle)
+            if live:
+                b = self.ask_first(b)
         elif kind == "openalgo" and live:
             from .execution.openalgo import OpenAlgoBroker
-            b = OpenAlgoBroker(m, live=True, throttle=self.throttle)
+            b = self.ask_first(OpenAlgoBroker(m, live=True, throttle=self.throttle))
         else:
             if kind == "openalgo":
                 log.info("%s: paper mode -> simulated fills (OpenAlgo is used only in live mode)", m)

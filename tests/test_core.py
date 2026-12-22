@@ -1154,9 +1154,17 @@ def test_ipo_desk_applies_draws_and_sells_on_paper():
     st = Mem()
     p = P({"/mainboard-ipos": listing(), "/ipo-subscription/hot-ipo": live(140, 4), "/ipo-subscription/crowd-ipo": live(40, 30),
            "/ipo-subscription/jsw-x-ipo": live(200, 2)})
-    txt = K.run(st, p, D(2026, 12, 22))
+    txt = K.run(st, p, D(2026, 12, 22), early=True)                    # 2:40 pm
     d = {a["slug"]: a["decision"] for a in st["ipo_desk"]["apps"]}
-    assert d == {"hot-ipo": "APPLY", "crowd-ipo": "SKIP", "jsw-x-ipo": "SKIP"} and "APPLY Hot" in txt
+    assert d == {"hot-ipo": "APPLY", "crowd-ipo": "WAIT", "jsw-x-ipo": "SKIP"} and "APPLY Hot" in txt and "LATE" not in txt
+    K.run(st, p, D(2026, 12, 22))                                      # 4:05 pm: still too crowded -> final no
+    assert {a["slug"]: a["decision"] for a in st["ipo_desk"]["apps"]}["crowd-ipo"] == "SKIP" and len(st["ipo_desk"]["apps"]) == 3
+    m3 = Mem()                                                         # passes only at 4:05 pm: applied on paper, marked late
+    K.run(m3, P({"/mainboard-ipos": listing().replace("crowd", "slow"), "/ipo-subscription/hot-ipo": live(2, 4),
+                 "/ipo-subscription/slow-ipo": live(2, 30), "/ipo-subscription/jsw-x-ipo": live(2, 2)}), D(2026, 12, 22), early=True)
+    txt = K.run(m3, P({"/mainboard-ipos": listing().replace("crowd", "slow"), "/ipo-subscription/hot-ipo": live(90, 5),
+                       "/ipo-subscription/slow-ipo": live(2, 30), "/ipo-subscription/jsw-x-ipo": live(2, 2)}), D(2026, 12, 22))
+    assert "APPLY (LATE) Hot" in txt and next(a for a in m3["ipo_desk"]["apps"] if a["slug"] == "hot-ipo")["early"]["qib"] == 2
     assert K.busy(st["ipo_desk"]["apps"], D(2026, 12, 23))["slug"] == "hot-ipo"
     done = ("<p>Hot IPO was subscribed 50 times when bidding closed on 22 Dec 2026: QIB 140x, NII 20x, Retail 4x.</p>"
             "~100% chance per PAN 1 lot (₹14,553)")
@@ -1330,3 +1338,60 @@ def test_a_download_with_missing_days_never_deletes_newer_prices():
     j, ratio = Y._join(old, new)
     assert abs(ratio - 0.5) < 1e-9 and list(j.index) == [new.index[0], *old.index[:-1]]     # today's half-day bar is not kept
     assert abs(j["close"].iloc[-1] - 52.0) < 1e-9
+
+
+def test_real_money_layer_plans_and_checks_but_never_sends(tmp_path):
+    from datetime import datetime as DT, timedelta as TD
+    from fundforge.execution.base import Broker, OrderResult
+    from fundforge.real import BROKERS, AskFirst, Limits, Slip, buy_plan, check, transfer_needed, yearly_cost
+    now = DT(2027, 1, 6, 11, 0)
+    f = {"NIFTYBEES.NS": 1 / 3, "JUNIORBEES.NS": 1 / 3, "GOLDBEES.NS": 1 / 3}
+    live = {"NIFTYBEES.NS": 290.45, "JUNIORBEES.NS": 777.08, "GOLDBEES.NS": 101.27}
+    sl = buy_plan(10000, live, f, now=now)
+    spent = sum(s.money for s in sl)
+    assert len(sl) == 3 and 9300 < spent <= 10000 and all(s.units == int(s.units) and s.limit >= s.live for s in sl)
+    have = 0.0
+    for s in sl:
+        assert check(s, Limits(), now, have) == []
+        have += s.money
+    need = transfer_needed(sl)
+    assert spent < need <= spent + 80 and need % 50 == 0 and transfer_needed(sl, at_broker=need) == 0
+    ok = Slip("NIFTYBEES.NS", "BUY", 5, 291.0, 290.45, now)
+    L = Limits()
+    bad = lambda x, **k: check(x, k.pop("lim", L), k.pop("at", now), **k)
+    assert bad(ok) == []
+    assert bad(Slip("RELIANCE.NS", "BUY", 1, 1500, 1500, now)) and bad(Slip("JSWSTEEL.NS", "BUY", 1, 900, 900, now))
+    assert bad(Slip("NIFTYBEES.NS", "BUY", 5, 300.0, 290.45, now))                    # limit too high
+    assert bad(Slip("NIFTYBEES.NS", "BUY", 20, 291.0, 290.45, now))                   # above one order's limit
+    assert bad(ok, in_funds=9000) and bad(ok, orders_today=3) and bad(ok, lim=Limits(stop=True))
+    assert bad(ok, at=now + TD(minutes=45)) and bad(ok, at=DT(2027, 1, 6, 9, 16)) and bad(ok, at=DT(2027, 1, 9, 11, 0))
+    assert bad(Slip("NIFTYBEES.NS", "SELL", 5, 290.0, 290.45, now), held=2)
+
+    class Real(Broker):
+        name, sent = "fake", []
+        def cash(self): return 5000.0
+        def positions(self): return {}
+        def place(self, *a): self.sent.append(a); return OrderResult(True, "submitted")
+    r, told = Real("NSE"), []
+    a = AskFirst(r, tmp_path / "real", notify=told.append)
+    out = a.place("NIFTYBEES.NS", "BUY", 5, 290.45, "x")
+    assert not out.ok and out.status == "waiting for you" and r.sent == [] and "waiting for you" in told[0] and a.cash() == 5000
+    assert (tmp_path / "real" / "slips.json").exists()
+    assert yearly_cost("Zerodha", 10000)[0] < yearly_cost("Upstox", 10000)[0] and set(BROKERS) >= {"Zerodha", "Dhan", "Groww"}
+
+
+def test_live_mode_always_goes_through_ask_first(tmp_path, monkeypatch):
+    from fundforge.engine import Engine
+    from fundforge.execution.base import Broker
+    from fundforge.real import AskFirst
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}, "db_path": str(tmp_path / "l.db")})
+    e = Engine(cfg)
+    e.mode = "live"
+    cfg.set("markets.NSE.broker", "openalgo")
+    import pytest
+    with pytest.raises(RuntimeError):                                  # still locked: no phrase, no track record
+        e.broker("NSE")
+    monkeypatch.setenv("OPENALGO_API_KEY", "x")
+    e.live_allowed = lambda: (True, "")                                # even if every lock were opened...
+    b = e.broker("NSE")
+    assert isinstance(b, AskFirst)                                     # ...an order is only a slip

@@ -15,6 +15,7 @@ cat > /etc/cron.d/fundforge <<'CRON'
 */10 * * * * root /usr/local/bin/fundforge-snapshot
 */5 * * * * root /usr/local/bin/fundforge-update
 30 10 * * 0 root pgrep -f "[m] fundforge -c config/paper_3day.yaml news-model" >/dev/null || { cd /opt/fundforge/app && sudo -u fundforge .venv/bin/python -m fundforge -c config/paper_3day.yaml news-model --months 1 > reports/news_model_weekly_log.txt 2>&1; }
+10 9 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk --early > reports/ipo_desk_early.txt 2>&1
 35 10 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk > reports/ipo_desk_log.txt 2>&1
 CRON
 PY=.venv/bin/python
@@ -148,6 +149,8 @@ for t in ['NIFTYBEES.NS','JUNIORBEES.NS','GOLDBEES.NS']:
 fi
 # Where the money went so far (uses saved orders only, no orders placed).
 sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG why > reports/why.txt 2>&1
+# Real-money plan for Rs 10,000 at today's prices (places nothing).
+sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG real-plan > reports/real_plan_log.txt 2>&1
 # Preview: what each market would buy now with the live settings (after every update, no orders).
 if ! pgrep -f "fundforge.*[p]review" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG preview > reports/preview_log.txt 2>&1 &
