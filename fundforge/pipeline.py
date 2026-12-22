@@ -37,7 +37,8 @@ def make_provider(cfg: Config) -> PriceProvider:
 
 
 FUND_NAMES = {"SPY": "S&P 500 fund", "NIFTYBEES.NS": "NIFTY 50 fund", "JUNIORBEES.NS": "NIFTY Next 50 fund",
-              "GOLDBEES.NS": "Gold fund", "2800.HK": "Hang Seng fund"}
+              "GOLDBEES.NS": "Gold fund", "2800.HK": "Hang Seng fund",
+              "3115.HK": "Hang Seng fund (iShares)"}
 
 
 @dataclass

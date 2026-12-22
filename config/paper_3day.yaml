@@ -82,10 +82,11 @@ markets:
     calendar: XHKG
     benchmark: ^HSI
     # 22 Dec: with real lot sizes and the broker's HK$18 minimum fee, momentum stocks made 5.5%/yr before the
-    # flattery of using today's list. Hold the Hang Seng fund if one lot fits the account, else stay in cash.
+    # flattery of using today's list. Hold the Hang Seng index through iShares 3115 (lot 100 = ~HK$8,000, which
+    # fits the account; the bigger 2800 fund needs ~HK$11,100 for one lot).
     universe: hk_hsi
     strategy:
-      pattern: fund:2800.HK
+      pattern: fund:3115.HK
       risk_control: plain
     starting_capital: 10000
     cost_bps_per_side: 20
