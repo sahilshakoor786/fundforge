@@ -150,7 +150,8 @@ def render(desk: dict, today: date, notes: list[str] = ()) -> str:
          f"  profit since {desk['since']}: Rs {sum(a['money'] for a in done):+,.0f}   applied {len(did)}, drawn "
          f"{sum(1 for a in did if a.get('drawn'))}, waiting {len(did) - len(done)}"]
     now = [a for a in apps if a["closes"] == today.isoformat()]
-    L.append("  closing today: " + ("none" if not now else ""))
+    unread = any("no check today" in n or "check failed" in n or "could not read" in n for n in notes)
+    L.append("  closing today: " + ("" if now else "NOT CHECKED (see note)" if unread else "none"))
     for a in now:
         L.append(f"    {a['decision']:<5} {a['name']}: big funds {a['qib']:.1f}x, small investors {a['retail']:.1f}x, "
                  f"one lot Rs {a['lot'] or 0:,.0f} - {a['why']}")

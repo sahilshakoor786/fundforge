@@ -1166,5 +1166,8 @@ def test_ipo_desk_applies_draws_and_sells_on_paper():
     want = 14553 * 700 / 539
     assert a["drawn"] and abs(a["money"] - (want - 14553 - 16 - 0.004 * want)) < 0.01 and "sold at listing" in txt
     assert K.busy(st["ipo_desk"]["apps"], D(2026, 12, 24)) is None
+    class No:
+        def get(self, path): raise K.Blocked("429")
+    assert "NOT CHECKED" in K.run(Mem(), No(), D(2026, 12, 22))
     lost = K.settle({"slug": "z", "decision": "APPLY", "closes": "2026-12-22"}, 0.0, None, None)
     assert lost["money"] == 0 and not lost["drawn"]
