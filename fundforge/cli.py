@@ -202,6 +202,8 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/reality_lab.txt")
     p = sub.add_parser("fund-lab", help="does moving between a few broad funds beat holding the index fund?")
     p.add_argument("--out", default="reports/fund_lab.txt")
+    p = sub.add_parser("world-lab", help="hunt for timing and switching patterns in 22 countries' markets")
+    p.add_argument("--out", default="reports/world_lab.txt")
     p = sub.add_parser("preview", help="what each market would buy now with the live settings (no orders)")
     p.add_argument("--out", default="reports/preview.txt")
     p = sub.add_parser("strategy-lab", help="fair head-to-head of stock pickers and risk controls")
@@ -260,6 +262,9 @@ def main(argv=None) -> None:
     if args.cmd == "fund-lab":
         from .backtest.fund_lab import cmd_fund_lab
         return cmd_fund_lab(cfg, args)
+    if args.cmd == "world-lab":
+        from .backtest.world_lab import cmd_world_lab
+        return cmd_world_lab(cfg, args)
     if args.cmd == "preview":
         from .preview import cmd_preview
         return cmd_preview(cfg, args)

@@ -120,6 +120,10 @@ if ! grep -q "fund-lab v2" reports/fund_lab.txt 2>/dev/null; then
   [ -f reports/reality_lab.txt ] && ! [ -f reports/reality_lab_v1.txt ] && cp reports/reality_lab.txt reports/reality_lab_v1.txt
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG fund-lab > reports/fund_lab_log.txt 2>&1 &
 fi
+# World lab: patterns in 22 whole markets over decades, then real funds (once).
+if ! grep -q "DECISION NSE" reports/world_lab.txt 2>/dev/null && ! pgrep -f "fundforge.*[w]orld-lab" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG world-lab > reports/world_lab_log.txt 2>&1 &
+fi
 # Preview: what each market would buy now with the live settings (after every update, no orders).
 if ! pgrep -f "fundforge.*[p]review" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG preview > reports/preview_log.txt 2>&1 &

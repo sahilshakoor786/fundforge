@@ -1062,3 +1062,39 @@ def test_fund_lab_rules_use_only_the_past_and_pay_costs():
     changed.iloc[700:] *= 3                                   # a different future changes nothing before it
     e2, _, _ = simulate(changed, "best2", 10000, 0.0017, 16, True)
     assert np.allclose(e.loc[:idx[699]], e2.loc[:idx[699]])
+
+
+def test_world_lab_rules_use_only_the_past_and_account_pays_costs():
+    from fundforge.backtest.world_lab import account, alpha_t, fund_weights, net, orders, rules
+    rng = np.random.default_rng(5)
+    idx = pd.bdate_range("2015-01-01", periods=900)
+    c = pd.Series(100 * np.exp(np.cumsum(rng.normal(0.0003, 0.01, 900))), index=idx)
+    d = pd.DataFrame({"open": c.shift(1).fillna(100), "high": c * 1.006, "low": c * 0.993, "close": c, "volume": 1.0})
+    d["high"] = d[["open", "high", "close"]].max(axis=1)
+    d["low"] = d[["open", "low", "close"]].min(axis=1)
+    a = rules(d)
+    cut = 640
+    b = rules(d.iloc[:cut])
+    n = 0
+    for fam, vs in a.items():
+        for name, e in vs.items():
+            n += 1
+            assert e.between(0, 2).all(), name
+            stop = cut - 25 if fam == "month turn" else cut - 1   # month-turn needs the exchange calendar, not prices
+            assert np.allclose(e.iloc[:stop], b[fam][name].iloc[:stop]), name
+    assert n > 100
+    # a signal earns the NEXT day's move, never the one that produced it
+    r = pd.Series([0.0, 0.10, 0.0, 0.0], index=idx[:4])
+    zero = r * 0
+    same_day = pd.Series([0.0, 1.0, 1.0, 1.0], index=idx[:4])
+    assert net(same_day, r, zero).sum() < 0 < net(pd.Series(1.0, idx[:4]), r, zero).sum()
+    # account: fills at the next open, whole units, fee per sale
+    px = pd.DataFrame({"F": [100.0, 110, 120, 130]}, index=idx[:4])
+    op = pd.DataFrame({"F": [100.0, 105, 115, 125]}, index=idx[:4])
+    eq, trades = account(px, op, {0: {"F": 1.0}, 2: {}}, 0, 1000, 0.0, 16, True)
+    assert trades == 2 and abs(eq.iloc[-1] - (1000 + 9 * 20 - 16)) < 1e-9
+    assert fund_weights(1.5, "A", "B", "C") == {"A": 0.5, "B": 0.5} and fund_weights(0.4, "A", None, "C") == {"A": 0.4, "C": 0.6}
+    assert list(orders(pd.Series([1, 1, 2, 2, 0.0]), "A", "B", None)) == [0, 2, 4]
+    m = pd.Series(rng.normal(0, 0.01, 900), index=idx)
+    extra, t = alpha_t(m * 0.5 + 0.0005, m)
+    assert abs(extra - 0.126) < 1e-6 and t > 100
