@@ -98,6 +98,9 @@ def buy_plan(budget: float, live: dict[str, float], funds: dict[str, float], hel
     return [Slip(x.ticker, "BUY", int(x.qty), lim[x.ticker], live[x.ticker], now, "fund mix") for x in o]
 
 
+SEND_BACK = 100          # the first withdrawal, to prove that money comes out again
+
+
 def transfer_needed(slips: list[Slip], at_broker: float = 0.0, broker: str | None = None) -> int:
     """Rupees to send to the broker: the slips at their limit price + charges + a little spare, rounded up to 50."""
     buys = [s for s in slips if s.side == "BUY"]
@@ -159,8 +162,11 @@ def cmd_real_plan(cfg, args) -> None:
     else:
         test = [Slip(t, "BUY", 1, math.ceil(live[t] * 100.3) / 100, live[t], now, "test") for t in funds]
         full = buy_plan(budget - sum(live[t] for t in funds), live, funds, {t: 1 for t in funds}, now)
-        for name, sl, have in (("STEP 1, small test: one unit of each", test, 0.0), (f"STEP 2, the rest of Rs {budget:,.0f}", full, sum(live.values()))):
-            L.append(f"{name}: send Rs {transfer_needed(sl):,}")
+        first = transfer_needed(test) + SEND_BACK                       # enough to also try a withdrawal
+        left = first - SEND_BACK - sum(s.money for s in test) * 1.0005    # still at the broker after that
+        for name, sl, have, send in ((f"STEP 1, small test: one unit of each, then Rs {SEND_BACK} back to the bank", test, 0.0, first),
+                                     (f"STEP 2, the rest of Rs {budget:,.0f}", full, sum(live.values()), transfer_needed(full, left))):
+            L.append(f"{name}: send Rs {send:,}")
             for s in sl:
                 bad = [p for p in check(s, lim, now.replace(hour=11, minute=0) if now.weekday() < 5 else s.made, have) if "older" not in p]
                 L.append(f"   BUY {s.units:>3} {s.fund[:-3]:<11} ({FUND_NAMES.get(s.fund, '')}) limit {s.limit:>8,.2f} = Rs {s.money:>8,.2f}"
