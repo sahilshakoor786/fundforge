@@ -1120,7 +1120,9 @@ def test_ipo_lab_reads_pages_and_prices_the_lottery():
         rows.append({"slug": f"x{i}", "listed": (day + pd.Timedelta(days=3)).strftime("%Y-%m-%d"), "issue": 100.0,
                      "open": 100 * (1 + (0.2 if q == 60 else -0.05) + rng.normal(0, 0.05)), "total": q, "closed": day.strftime("%d %b %Y"),
                      "qib": q, "nii": q, "retail": 4.0 if q == 60 else 0.8, "odds": 0.3 if q == 60 else 1.0, "odds_real": True, "lot": 15000.0})
-    d = I.prepare(pd.DataFrame(rows))
+    future = {**rows[-1], "slug": "not-listed-yet", "listed": "2099-01-05", "closed": "02 Jan 2099", "open": 15000.0}
+    d = I.prepare(pd.DataFrame(rows + [future]))
+    assert "not-listed-yet" not in set(d.slug)
     hot = d[d.qib == 60]
     assert hot.worth.mean() > 600 and d[d.qib == 2].worth.mean() < -500      # cold IPOs: always drawn, usually a loss
     a = I.account(hot[hot.listed.dt.year == 2025], 1, 500)

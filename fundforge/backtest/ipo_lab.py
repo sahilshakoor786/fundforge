@@ -21,7 +21,9 @@ Known weak spot: the final big-fund number appears around 5 pm on the closing da
 decide, it is usually lower. JSW group IPOs are left out (Sahil works there).
 
 Data: ipoguru.in (its robots.txt allows this), one page every 3 seconds, each page fetched once and kept.
-v2: IPOs missed during a short outage of the site are read again (leaving them out would tilt the result).
+v3: works only from the pages already saved. The site answered "too many requests" after about 290 pages, so
+nothing more is fetched (nine 2026 IPOs missed during an outage stay out; three of them opened 60-75% up, so
+leaving them out makes 2026 look worse, not better). IPOs not listed yet are no longer read as listed.
 """
 from __future__ import annotations
 
@@ -36,7 +38,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "ipo-lab v2"
+VERSION = "ipo-lab v3"
 SITE = "https://www.ipoguru.in"
 UA = "FundForge/1.0 (personal research; +https://github.com/sahilshakoor786/fundforge)"
 FEE, PCT = 16.0, 0.004
@@ -114,6 +116,10 @@ class Pages:
 def collect(folder: Path, since: int, log=print) -> pd.DataFrame:
     store = folder / "ipos.json"
     have: dict[str, dict] = json.loads(store.read_text()) if store.exists() else {}
+    if len(have) >= 200:                                      # enough saved: never ask the site again
+        d = pd.DataFrame(have.values())
+        d.attrs["note"] = ""
+        return d
     pg = Pages(folder)
     note = ""
     try:
@@ -166,6 +172,8 @@ def prepare(d: pd.DataFrame) -> pd.DataFrame:
     d["closed"] = pd.to_datetime(d["closed"], format="%d %b %Y")
     d["lot"] = d["lot"].fillna(14_800.0).clip(5_000, 15_500)
     d["gain"] = d["open"] / d["issue"] - 1
+    today = pd.Timestamp.now().normalize()
+    d = d[(d["listed"] < today) & (d["closed"] < d["listed"]) & d["gain"].between(-0.7, 3.0)].copy()
     d["win"] = d["lot"] * d["gain"] - FEE - PCT * d["lot"] * (1 + d["gain"])      # rupees if you are drawn
     d["worth"] = d["odds"] * d["win"]                                            # rupees per application
     return d.sort_values("closed").reset_index(drop=True)
