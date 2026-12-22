@@ -1169,6 +1169,13 @@ def test_ipo_desk_applies_draws_and_sells_on_paper():
     class No:
         def get(self, path): raise K.Blocked("429")
     assert "NOT CHECKED" in K.run(Mem(), No(), D(2026, 12, 22))
+    hand = [{"slug": "h1", "name": "H1", "closes": "2026-12-22", "qib": 85.5, "retail": 21, "lot": 14553, "seen": "2026-12-22T14:34"},
+            {"slug": "h2", "name": "H2", "closes": "2026-12-22", "qib": 80, "retail": 5, "lot": 14553, "seen": "2026-12-22T17:20"}]
+    m2 = Mem()
+    K.run(m2, No(), D(2026, 12, 22), seen=hand)
+    assert [a["decision"] for a in m2["ipo_desk"]["apps"]] == ["APPLY", "SKIP"]
+    K.run(m2, No(), D(2026, 12, 29), seen=[{**hand[0], "odds": 1.0, "open": 700, "issue": 539}, hand[1]])
+    assert m2["ipo_desk"]["apps"][0]["money"] > 4000 and len(m2["ipo_desk"]["apps"]) == 2
     lost = K.settle({"slug": "z", "decision": "APPLY", "closes": "2026-12-22"}, 0.0, None, None)
     assert lost["money"] == 0 and not lost["drawn"]
 

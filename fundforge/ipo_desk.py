@@ -11,6 +11,7 @@ requests" during the big test, so there is a hard cap of 8 pages a run). JSW gro
 """
 from __future__ import annotations
 
+import json
 import random
 import re
 from datetime import date, datetime, timedelta
@@ -91,9 +92,33 @@ def busy(apps: list[dict], today: date) -> dict | None:
     return None
 
 
-def run(store, pages, today: date, open_now: bool = True) -> str:
+def by_hand(apps: list[dict], seen: list[dict], today: date) -> None:
+    """Second source: numbers read by hand from other public pages (config/ipo_seen.json)."""
+    known = {a["slug"]: a for a in apps}
+    for i in sorted(seen, key=lambda x: (x["closes"], -float(x["qib"]))):
+        a = known.get(i["slug"])
+        if a is None:
+            end = date.fromisoformat(i["closes"])
+            t = datetime.fromisoformat(i["seen"])
+            if end > today:
+                continue
+            yes, why = decide(float(i["qib"]), float(i["retail"]), i["slug"])
+            b = busy(apps, end)
+            if yes and (t.date() > end or (t.date() == end and t.hour >= 17)):
+                yes, why = False, "rule says yes, but the numbers were read after bidding closed"
+            elif yes and b:
+                yes, why = False, f"rule says yes, but the money is still in {b['name']}"
+            a = {k: i.get(k) for k in ("slug", "name", "closes", "qib", "retail", "lot")}
+            a.update(decision="APPLY" if yes else "SKIP", why=why, source=i.get("source"), seen=i["seen"])
+            apps.append(a)
+        if a["decision"] == "APPLY" and "money" not in a and i.get("odds") is not None:
+            settle(a, float(i["odds"]), i.get("open"), i.get("issue"))
+
+
+def run(store, pages, today: date, open_now: bool = True, seen: list[dict] = ()) -> str:
     desk = store.kv_get("ipo_desk") or {"since": today.isoformat(), "apps": []}
     apps, notes, left = desk["apps"], [], 7
+    by_hand(apps, list(seen), today)
     try:
         page = pages.get("/mainboard-ipos")
         listed = {r["slug"]: r for r in parse_list(page) if r["listed"].date() <= today}
@@ -170,6 +195,8 @@ def cmd_ipo_desk(cfg, args) -> None:
 
     from .engine import Engine
     now = datetime.now(ZoneInfo("Asia/Kolkata"))
-    txt = run(Engine(cfg).store, Pages(Path("data/ipo")), now.date(), open_now=now.hour < 17)
+    f = Path("config/ipo_seen.json")
+    seen = json.loads(f.read_text())["ipos"] if f.exists() else []
+    txt = run(Engine(cfg).store, Pages(Path("data/ipo")), now.date(), open_now=now.hour < 17, seen=seen)
     Path(args.out).write_text(txt)
     print(txt)

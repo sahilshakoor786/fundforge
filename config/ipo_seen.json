@@ -1,0 +1,15 @@
+{
+ "about": "Demand numbers read from public pages by hand when the IPO site refuses the server. seen = IST time; only numbers seen before 17:00 on the closing day may lead to an APPLY. odds/open/issue may be added later for the result.",
+ "ipos": [
+  {
+   "slug": "anjali-labtech-ipo",
+   "name": "Anjali Labtech",
+   "closes": "2026-12-22",
+   "qib": 85.51,
+   "retail": 20.97,
+   "lot": 14553.0,
+   "seen": "2026-12-22T14:34",
+   "source": "alphave.in/ipo/anjali-labtech"
+  }
+ ]
+}

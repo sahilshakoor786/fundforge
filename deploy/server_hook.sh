@@ -131,7 +131,7 @@ if ! grep -q "ipo-lab v4" reports/ipo_lab.txt 2>/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG ipo-lab > reports/ipo_lab_log.txt 2>&1 &
 fi
 # IPO desk (paper): normally by cron at 4:05 pm; first run right after it is installed.
-if [ ! -f reports/ipo_desk.txt ]; then
+if [ ! -f reports/ipo_desk.txt ] || [ config/ipo_seen.json -nt reports/ipo_desk.txt ]; then
   sudo -u fundforge timeout 200 $PY -m fundforge -c $CFG ipo-desk > reports/ipo_desk_log.txt 2>&1
 fi
 # Preview: what each market would buy now with the live settings (after every update, no orders).
