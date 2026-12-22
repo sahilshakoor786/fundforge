@@ -15,6 +15,8 @@ Whole units, the flat fee per sale and slippage are paid. Four different startin
 Rule fixed BEFORE the results: use a method instead of the index fund only if, after costs, its return
 per unit of risk was better in BOTH halves, its worst fall was smaller, and it earned at least as much a
 year as the index fund minus 1 point. If two qualify, the one with the higher yearly return.
+v2 adds a check on the winner: take each fund out in turn. If the method stops qualifying without one
+particular fund, the result rested on that fund's lucky run.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ import pandas as pd
 from ..config import Config
 from ..pipeline import make_provider
 
-VERSION = "fund-lab v1"
+VERSION = "fund-lab v2"
 SETS = {"US": ["SPY", "EFA", "EEM", "GLD", "IEF"],
         "NSE": ["NIFTYBEES.NS", "JUNIORBEES.NS", "GOLDBEES.NS", "MON100.NS"]}
 COST = {"US": 0.0010, "NSE": 0.0017}
@@ -124,10 +126,25 @@ def cmd_fund_lab(cfg: Config, args) -> None:
             lo, hi = min(x["yearly"] for x in runs), max(x["yearly"] for x in runs)
             L.append(f"  {meth:<8} {r['yearly'] * 100:>6.1f}% {r['y1'] * 100:>6.1f}% {r['y2'] * 100:>6.1f}% {r['s1']:>6.2f} "
                      f"{r['s2']:>6.2f} {r['worst'] * 100:>9.1f}% {r['tr']:>9.1f} {lo * 100:>7.1f}..{hi * 100:.1f}")
+        def average(cols, meth):
+            runs = []
+            for off in (0, 5, 10, 15):
+                eq, _, _ = simulate(px[cols], meth, cap, COST[m], FEE[m], m != "US", off)
+                k = len(eq) // 2
+                b, c = stat(eq.iloc[:k]), stat(eq.iloc[k:])
+                runs.append({**stat(eq), "s1": b["sharpe"], "s2": c["sharpe"]})
+            return {k: float(np.mean([x[k] for x in runs])) for k in runs[0]}
         i = res["index"]
         ok = [k for k in METHODS[1:] if res[k]["s1"] > i["s1"] and res[k]["s2"] > i["s2"]
               and res[k]["worst"] > i["worst"] and res[k]["yearly"] >= i["yearly"] - 0.01]
         decide[m] = max(ok, key=lambda k: res[k]["yearly"]) if ok else "index"
+        if decide[m] != "index":
+            for out in have[1:]:
+                r = average([t for t in have if t != out], decide[m])
+                good = (r["s1"] > i["s1"] and r["s2"] > i["s2"] and r["worst"] > i["worst"]
+                        and r["yearly"] >= i["yearly"] - 0.01)
+                L.append(f"  {decide[m]} without {out:<14} {r['yearly'] * 100:>5.1f}% a year, risk {r['s1']:.2f}/{r['s2']:.2f}, "
+                         f"worst fall {r['worst'] * 100:.1f}%  {'still qualifies' if good else 'NO LONGER QUALIFIES'}")
         L += [f"  each fund alone, yearly: " + ", ".join(
               f"{t} {((px[t].iloc[-1] / px[t].iloc[260]) ** (252 / (len(px) - 261)) - 1) * 100:.1f}%" for t in have),
               f"  => {m}: {decide[m]}" + (f" (also qualified: {', '.join(k for k in ok if k != decide[m])})" if len(ok) > 1 else ""), ""]

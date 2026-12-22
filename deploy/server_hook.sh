@@ -116,7 +116,7 @@ if ! grep -q "reality-lab v2" reports/reality_lab.txt 2>/dev/null && ! pgrep -f 
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG reality-lab > reports/reality_lab_log.txt 2>&1 &
 fi
 # Fund lab: a few broad funds against the index fund (once).
-if ! grep -q "fund-lab v1" reports/fund_lab.txt 2>/dev/null; then
+if ! grep -q "fund-lab v2" reports/fund_lab.txt 2>/dev/null; then
   [ -f reports/reality_lab.txt ] && ! [ -f reports/reality_lab_v1.txt ] && cp reports/reality_lab.txt reports/reality_lab_v1.txt
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG fund-lab > reports/fund_lab_log.txt 2>&1 &
 fi
