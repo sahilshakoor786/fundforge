@@ -89,6 +89,17 @@ def _vs_index(s: dict) -> str:
             f"<b style='color:{_col(gap)}'>{verdict}</b>")
 
 
+def _why(s: dict) -> str:
+    """Profit since the start = what the shares did + what trading cost; and the index for comparison."""
+    w = s.get("why") or {}
+    if not w.get("orders"):
+        return ""
+    cur = s.get("currency", "")
+    m = lambda x: f"<b style='color:{_col(x)}'>{money(x, cur, sign=True, dec=2)}</b>"
+    idx = (f" · same money in the index {m(w['index_would_be'])}" if w.get("index_would_be") is not None else "")
+    return f"<br>Shares {m(w.get('shares'))} · fees and trading costs {m(w.get('costs'))}{idx}"
+
+
 def _when(day, latest) -> str:
     """'today', or 'Mon 21 Dec' for a market whose newest close is an earlier day than the report."""
     if not day or not latest or str(day) == str(latest):
@@ -138,7 +149,7 @@ def _market_card(s: dict, latest: str | None = None, tests: bool = True) -> str:
   <tr><td style='padding:4px 16px;font-size:12px;color:{INK}'>{_vs_index(s)}</td></tr>
   <tr><td style='padding:2px 16px 8px 16px;font-size:12px;color:{GREY}'>
    Since start <b style='color:{_col(s.get("total_pnl"))}'>{money(s.get("total_pnl"), cur, sign=True, dec=2)} ({pct(s.get("total_pct"))})</b>
-   · {invested * 100:.0f}% invested · cash {money(cash, cur)}{_picker(s)}</td></tr>
+   · {invested * 100:.0f}% invested · cash {money(cash, cur)}{_why(s)}{_picker(s)}</td></tr>
   <tr><td style='padding:0 16px 10px 16px'>
    <table width='100%' cellpadding='0' cellspacing='0' style='font-size:13px;color:{INK}'>
     <tr><td style='font-size:11px;color:{GREY};padding-bottom:2px'>HOLDING</td>

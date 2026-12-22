@@ -134,6 +134,12 @@ fi
 if [ ! -f reports/ipo_desk.txt ] || [ config/ipo_seen.json -nt reports/ipo_desk.txt ]; then
   sudo -u fundforge timeout 200 $PY -m fundforge -c $CFG ipo-desk > reports/ipo_desk_log.txt 2>&1
 fi
+# Loss lab: how often funds show a loss, by holding time (once).
+if ! grep -q "loss-lab v1" reports/loss_lab.txt 2>/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG loss-lab > reports/loss_lab_log.txt 2>&1 &
+fi
+# Where the money went so far (uses saved orders only, no orders placed).
+sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG why > reports/why.txt 2>&1
 # Preview: what each market would buy now with the live settings (after every update, no orders).
 if ! pgrep -f "fundforge.*[p]review" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG preview > reports/preview_log.txt 2>&1 &

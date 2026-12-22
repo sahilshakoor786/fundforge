@@ -27,7 +27,8 @@ markets:
     # flattery of using today's company list, behind the index fund in 2017-21; fund-lab showed a yearly
     # rebalanced mix beats the NIFTY fund: better return per risk in both halves of 2012-2026, worst fall
     # -22% vs -36%, ~2 trades a year. MON100 left out: it trades ~14% above its real value.
-    # The stocks bought on 22 Dec stay until the next planned rebalance, so fees are not paid twice.
+    # The stocks bought on 22 Dec stay until 6 Jan. (Correction: waiting does not save fees, the four sales cost
+    # the same ~Rs 93 on any day; it only avoids one more hasty change.) Idle cash goes into the funds before that.
     force_rebalance_id: funds-1
     force_rebalance_from: '2027-01-06'
     until_then: momentum stocks
@@ -44,6 +45,9 @@ markets:
     max_position_pct: 0.36
     min_position_value: 1500
     flat_fee_per_sell: 16
+    fee_rules_from: '2026-12-23'  # from here: no flat fee when bought and sold on the same day
+    min_hold_days: 8              # trading days before a share may be swapped (unless bad news)
+    sweep_min: 500                # idle cash above this goes into the funds (buying has no flat fee)
     rebalance_every_days: 250     # back to equal shares once a year, as tested
   US:
     enabled: true
@@ -94,6 +98,9 @@ markets:
     min_price: 1
     lot_size: 1000        # used only if a company is missing from the exchange's list
     lots: hkex            # real board lots per company, from HKEX's own list
+    min_order_fee: 18     # usual Hong Kong broker minimum per order
+    fee_rules_from: '2026-12-23'
+    min_hold_days: 8
     force_rebalance_id: funds-1
     force_rebalance_from: '2027-01-07'
     until_then: momentum stocks

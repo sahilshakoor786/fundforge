@@ -56,3 +56,12 @@ the P&L table first.
   one application per PAN; the test covers a strong IPO market only (no bad market in it); not advice.
 - Never add JSW group IPOs. The IPO site asked for fewer visits: never run a big download from it again.
 - 117 timing rules in 22 countries (reports/world_lab.txt): none passed on 2013-2026.
+
+## Why a market lost or gained (from Wed 23 Dec)
+- Each JSON now has `why`: what the shares did, what fees and trading cost, and what the same money would have made
+  in the index. The email shows it as one line per country; in chat, say it in one short line per market.
+- `reports/why.txt` has it stock by stock. `reports/loss_lab.txt`: how often funds show a loss by holding time.
+- Correction to keep straight: waiting until 6 Jan for India's switch does NOT save fees (about Rs 93 on any day).
+- IPO desk: if the site refuses the server, search the web at ~4:10 pm for each main-board IPO closing that day, put QIB
+  and retail demand, the time seen and the source in config/ipo_seen.json, commit before 5 pm. After listing add odds,
+  open and issue there too.

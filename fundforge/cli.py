@@ -210,6 +210,9 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/ipo_lab.txt"); p.add_argument("--since", type=int, default=2021)
     p = sub.add_parser("ipo-desk", help="paper: apply to today's closing IPOs when the tested rule says so")
     p.add_argument("--out", default="reports/ipo_desk.txt")
+    p = sub.add_parser("loss-lab", help="how often the bot's own funds show a loss, by holding time")
+    p.add_argument("--out", default="reports/loss_lab.txt")
+    sub.add_parser("why", help="profit so far split into what the shares did and what trading cost, per trade")
     p = sub.add_parser("preview", help="what each market would buy now with the live settings (no orders)")
     p.add_argument("--out", default="reports/preview.txt")
     p = sub.add_parser("strategy-lab", help="fair head-to-head of stock pickers and risk controls")
@@ -277,6 +280,12 @@ def main(argv=None) -> None:
     if args.cmd == "ipo-desk":
         from .ipo_desk import cmd_ipo_desk
         return cmd_ipo_desk(cfg, args)
+    if args.cmd == "loss-lab":
+        from .backtest.loss_lab import cmd_loss_lab
+        return cmd_loss_lab(cfg, args)
+    if args.cmd == "why":
+        from .why import cmd_why
+        return cmd_why(cfg, args)
     if args.cmd == "preview":
         from .preview import cmd_preview
         return cmd_preview(cfg, args)

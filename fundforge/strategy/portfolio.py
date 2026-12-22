@@ -129,3 +129,26 @@ def targets_to_orders(targets: dict[str, float], equity: float, prices: dict[str
         orders.append(PlannedOrder(t, side, abs(delta), px, reason))
     orders.sort(key=lambda o: 0 if o.side == "SELL" else 1)    # free cash before buying
     return orders
+
+
+def sweep_orders(funds: dict[str, float], equity: float, cash: float, prices: dict[str, float], held: dict[str, float],
+                 lot_size=1, fractional: bool = False, max_pos: float = 1.0, min_order: float = 0.0,
+                 keep_cash: float = 0.05) -> list[PlannedOrder]:
+    """Buys (never sells) that move idle cash into the funds furthest below their share."""
+    from ..data.lots import as_lots
+    lots = as_lots(lot_size)
+    idle = cash - keep_cash * equity
+    val = {t: held.get(t, 0.0) * prices.get(t, 0.0) for t in funds}
+    want: dict[str, float] = {}
+    for limit in (lambda t: funds[t] * equity, lambda t: max_pos * equity):       # up to its share first, then up to the cap
+        for t in sorted(funds, key=lambda x: val[x] / funds[x]):
+            px = prices.get(t)
+            if not px or px <= 0:
+                continue
+            room = min(idle, limit(t) - val[t]) / (px * 1.002)
+            q = math.floor(room * 1e4) / 1e4 if fractional else math.floor(room / lots[t]) * lots[t]
+            if q > 0:
+                want[t] = want.get(t, 0.0) + q
+                val[t] += q * px
+                idle -= q * px * 1.002
+    return [PlannedOrder(t, "BUY", q, prices[t], "idle cash") for t, q in want.items() if q * prices[t] >= min_order]

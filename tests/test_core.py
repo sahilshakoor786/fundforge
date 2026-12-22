@@ -1,7 +1,7 @@
 """Core safety tests. Run: python -m pytest -q"""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -1189,3 +1189,134 @@ def test_email_never_calls_an_older_session_today():
     assert "</b> today" in h and "</b> Mon 21 Dec" in h and "Correction &lt;x&gt;" in h and "SIDE TESTS" not in h
     assert "SIDE TESTS" in render_email([a, b], [], "Day 2", {"USD": 92.66})
     assert "(Mon)" in subject_line([a, b], "Day 2")
+
+
+INDIA_DAYS_1_2 = [("2026-12-21", "ADANIPORTS.NS", "BUY", 1, 1817.11), ("2026-12-21", "KOTAKBANK.NS", "BUY", 4, 522.7112372),
+                  ("2026-12-21", "MAHABANK.NS", "BUY", 18, 88.69), ("2026-12-21", "MAHABANK.NS", "SELL", 18, 88.64),
+                  ("2026-12-22", "ADANIPORTS.NS", "SELL", 1, 1806.996), ("2026-12-22", "ETERNAL.NS", "BUY", 5, 399.0494311),
+                  ("2026-12-22", "KALYANKJIL.NS", "BUY", 3, 692.5461122), ("2026-12-22", "MOTILALOFS.NS", "BUY", 1, 1287.3433011)]
+
+
+def test_loss_split_on_the_real_india_trades():
+    from fundforge.fees import order_fee, split_pnl
+    from fundforge.why import by_stock
+    mc = {"cost_bps_per_side": 12, "flat_fee_per_sell": 16, "starting_capital": 10000}
+    s = split_pnl(INDIA_DAYS_1_2, mc, -61.91)
+    assert abs(s["shares"] + s["costs"] + 61.91) < 0.01 and -57 < s["costs"] < -56 and -6 < s["shares"] < -5
+    last = {"KOTAKBANK.NS": 514.25, "ETERNAL.NS": 397.95, "KALYANKJIL.NS": 701.0, "MOTILALOFS.NS": 1299.70}
+    b = by_stock(INDIA_DAYS_1_2, mc, last)
+    assert abs(sum(r["shares"] + r["costs"] for r in b.values()) + 61.91) < 0.5
+    assert b["MAHABANK.NS"]["costs"] < -20 and not b["MAHABANK.NS"]["held"] and b["KOTAKBANK.NS"]["held"]
+    # from 23 Dec: same-day sale pays no demat fee, Hong Kong pays the broker minimum
+    assert order_fee("SELL", 18, 88.64, 0.0012, 16, 0, bought_today=18) < 2 < 16 < order_fee("SELL", 18, 88.64, 0.0012, 16, 0)
+    assert order_fee("BUY", 100, 13.3, 0.002, 0, 18) == 18
+
+
+def test_paper_broker_and_ledger_agree_under_dated_fee_rules(tmp_path):
+    from datetime import date as D
+    from zoneinfo import ZoneInfo
+    from fundforge.config import Config
+    from fundforge.execution.paper import PaperBroker
+    from fundforge.ledger import replay
+    from fundforge.storage import Store
+    tz = ZoneInfo("Asia/Kolkata")
+    mc = {"starting_capital": 10000, "cost_bps_per_side": 12, "flat_fee_per_sell": 16, "min_order_fee": 5, "fee_rules_from": "2026-12-23"}
+    cfg, st = Config({"markets": {"NSE": mc}}), Store(tmp_path / "x.db")
+    now = {"d": D(2026, 12, 22)}
+    b = PaperBroker("NSE", st, 10000, 12, flat_fee_per_sell=16, terms=mc, today=lambda: now["d"], tz=tz)
+
+    def trade(day, t, side, q, px):
+        now["d"] = D.fromisoformat(day)
+        r = b.place(t, side, q, px, f"{day}{t}{side}")
+        st.record_order("NSE", t, side, q, r.avg_price, r.status, "", "paper", r.broker_id, f"{day}{t}{side}", ts=f"{day}T05:00:00+00:00")
+    trade("2026-12-22", "A", "BUY", 10, 100); trade("2026-12-22", "A", "SELL", 10, 100)
+    c1 = b.cash()
+    trade("2026-12-23", "B", "BUY", 10, 100); trade("2026-12-23", "B", "SELL", 10, 100)
+    c2 = b.cash()
+    assert 10000 - c1 > 18 and 10 < c1 - c2 < 12                 # old rules: 16 + costs; new: 2 x minimum 5 + the price gap
+    _, end = replay(st, cfg, "NSE", [D(2026, 12, 22), D(2026, 12, 23)], tz)
+    assert abs(end - b.cash()) < 1e-6
+
+
+def test_idle_cash_sweep_only_buys_and_keeps_the_buffer():
+    from fundforge.strategy.portfolio import sweep_orders
+    f = {"N": 1 / 3, "J": 1 / 3, "G": 1 / 3}
+    px = {"N": 290.45, "J": 777.08, "G": 101.27}
+    o = sweep_orders(f, 9938, 2488, px, {"X": 5}, 1, False, 0.36, 500)
+    spent = sum(x.qty * x.ref_price for x in o)
+    assert o and all(x.side == "BUY" and x.qty == int(x.qty) for x in o) and 1400 < spent <= 2488 - 0.05 * 9938
+    full = {"N": 11, "J": 4, "G": 31}
+    assert sum(x.qty * x.ref_price for x in sweep_orders(f, 10000, 520, px, full, 1, False, 0.36, 500)) == 0
+    us = sweep_orders({"SPY": 1.0}, 200, 60, {"SPY": 730.0}, {"SPY": 0.19}, 1, True, 0.97, 10)
+    assert len(us) == 1 and 0 < us[0].qty * 730 <= 50
+
+
+def test_quick_swaps_are_blocked_only_when_the_fee_is_large(tmp_path):
+    from datetime import date as D
+    from types import SimpleNamespace as NS
+    from zoneinfo import ZoneInfo
+    from fundforge.engine import Engine
+    from fundforge.storage import Store
+    from fundforge.strategy.portfolio import PlannedOrder as O
+    st = Store(tmp_path / "y.db")
+    st.record_order("NSE", "NEW", "BUY", 1, 1800, "filled", "", "paper", "", "a", ts="2026-12-22T05:00:00+00:00")
+    st.record_order("NSE", "OLD", "BUY", 1, 1800, "filled", "", "paper", "", "b", ts="2026-12-01T05:00:00+00:00")
+    mk = NS(tz=ZoneInfo("Asia/Kolkata"), is_trading_day=lambda d: d.weekday() < 5)
+    mc = {"cost_bps_per_side": 12, "flat_fee_per_sell": 16, "min_hold_days": 8}
+    e = NS(cfg=NS(market=lambda m: mc), store=st, markets={"NSE": mk})
+    e._trading_days_since = lambda *a: Engine._trading_days_since(e, *a)
+    sells = [O("NEW", "SELL", 1, 1800, "exit"), O("OLD", "SELL", 1, 1800, "exit"), O("Z", "BUY", 1, 100, "new")]
+    left = lambda day, bad=set(): [o.ticker for o in Engine.drop_wasteful_sells(e, "NSE", list(sells), day, bad)]
+    assert left("2026-12-23") == ["OLD", "Z"]
+    assert left("2026-12-23", {"NEW"}) == ["NEW", "OLD", "Z"]            # flagged as manipulated: sold anyway
+    assert left("2027-01-06") == ["NEW", "OLD", "Z"]                      # the planned switch goes ahead
+    mc["flat_fee_per_sell"] = 0                                          # cheap to sell (US): never blocked
+    assert left("2026-12-23") == ["NEW", "OLD", "Z"]
+
+
+def test_loss_lab_counts_losing_periods():
+    from fundforge.backtest.loss_lab import after_bad_start, table, yearly_mix
+    idx = pd.bdate_range("2010-01-01", periods=2000)
+    up = pd.Series(100 * 1.0004 ** np.arange(2000), index=idx)
+    assert all(lo == 0 for _, lo, _, _ in table(up))
+    z = pd.Series(100 * np.exp(np.cumsum(np.random.default_rng(1).normal(0.0005, 0.01, 2000))), index=idx)
+    t = {n: lo for n, lo, _, _ in table(z)}
+    assert t["1 day"] > t["1 year"] and 0.4 < t["1 day"] < 0.55 and after_bad_start(z)[4] > 50
+    mix = yearly_mix(pd.DataFrame({"a": up, "b": up}))
+    assert abs(mix.iloc[-1] / mix.iloc[0] - up.iloc[-1] / up.iloc[0]) < 1e-9
+
+
+def test_tomorrow_in_india_idle_cash_is_used_once_and_nothing_is_sold(tmp_path):
+    from fundforge.engine import Engine
+    cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}, "db_path": str(tmp_path / "s.db")})
+    cfg.set("markets.NSE.universe", "nse_large")
+    e = Engine(cfg)
+    b = e.broker("NSE")
+    px = {"NIFTYBEES.NS": 290.45, "JUNIORBEES.NS": 777.08, "GOLDBEES.NS": 101.27, "TCS.NS": 500.0, "INFY.NS": 480.0}
+    b.place("TCS.NS", "BUY", 8, 500.0, "x"); b.place("INFY.NS", "BUY", 7, 480.0, "y")          # ~Rs 7,360 in shares, ~2,600 idle
+    build = e.pipe.build
+
+    def cheap(m, end=None):
+        st = build(m, end)
+        for t, p in px.items():
+            if t in st.panel["close"]:
+                st.panel["close"].loc[st.panel["close"].index[-1], t] = p
+        return st
+    e.pipe.build = cheap
+    e.pipe.provider.latest_prices = lambda ts: {t: px[t] for t in ts if t in px}
+    before, cash = dict(b.positions()), b.cash()
+    done = e.job_sweep("NSE")
+    after = b.positions()
+    assert done and all(after[t] == q for t, q in before.items()) and set(after) - set(before) <= {"NIFTYBEES.NS", "JUNIORBEES.NS", "GOLDBEES.NS"}
+    assert 0.04 * 10000 < b.cash() < cash - 1200
+    n = len(e.store.query_df("SELECT * FROM orders WHERE market='NSE' AND status='filled'"))
+    e.job_sweep("NSE")                                                                            # again the same day: nothing new
+    assert len(e.store.query_df("SELECT * FROM orders WHERE market='NSE' AND status='filled'")) == n
+    # the clock: Wed 23 Dec 09:51 IST -> sweep is due, the fund switch is not
+    e2 = Engine(Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}, "db_path": str(tmp_path / "c.db")}))
+    e2.store.kv_set("last_rebalance:NSE", "2026-12-22"); e2.store.kv_set("last_rebalance:HK", "2026-12-22")
+    e2.store.kv_set("last_rebalance:US", "2026-12-22"); e2.store.kv_set("forced_rebalance:US", "funds-1")
+    names = {j for j, _ in e2.due_jobs(datetime(2026, 12, 23, 4, 21, tzinfo=timezone.utc))}
+    assert "sweep:NSE" in names and "rebalance:NSE" not in names and "sweep:HK" not in names and "sweep:US" not in names
+    names = {j for j, _ in e2.due_jobs(datetime(2027, 1, 6, 4, 21, tzinfo=timezone.utc))}
+    assert "rebalance:NSE" in names

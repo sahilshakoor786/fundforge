@@ -7,31 +7,27 @@ broker's cash to the paisa.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 import pandas as pd
 
 from .config import Config
+from .fees import filled, with_fees
 from .storage import Store
 
 
 def replay(store: Store, cfg: Config, m: str, days: list, tz) -> tuple[dict, float]:
     """{day: (cash, {ticker: qty})} at each close in `days`, and the cash after every order."""
     mc = cfg.market(m)
-    cost, fee = float(mc.get("cost_bps_per_side", 10)) / 1e4, float(mc.get("flat_fee_per_sell", 0) or 0)
-    o = store.query_df("SELECT ts, ticker, side, qty, price FROM orders WHERE market=? AND status='filled' ORDER BY id", (m,))
     cash, pos, out, i = float(mc.get("starting_capital", 0)), {}, {}, 0
-    rows = [(datetime.fromisoformat(r.ts), r.ticker, r.side, float(r.qty), float(r.price)) for r in o.itertuples()]
-    rows = [((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(tz).date(), *r) for t, *r in rows]
+    rows = with_fees(filled(store, m, tz), mc)
 
     def apply(row):
         nonlocal cash
-        _, t, side, q, px = row
+        _, t, side, q, px, fee = row
         if side == "BUY":
-            cash -= q * px * (1 + cost)
+            cash -= q * px + fee
             pos[t] = pos.get(t, 0.0) + q
         else:
-            cash += q * px * (1 - cost) - fee
+            cash += q * px - fee
             pos[t] = pos.get(t, 0.0) - q
             if abs(pos[t]) < 1e-9:
                 pos.pop(t)

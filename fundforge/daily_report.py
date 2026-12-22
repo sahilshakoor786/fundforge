@@ -66,6 +66,15 @@ def market_summary(store: Store, cfg: Config, m: str, state=None) -> dict:
                             float(bench.iloc[-1] / bench.iloc[0] - 1) if len(bench) > 1 else None),
         "peak_drawdown_pct": float(eq["equity"].iloc[-1] / max(eq["equity"].max(), start_cap) - 1),
     })
+    try:                                                        # where the profit or loss came from
+        from zoneinfo import ZoneInfo
+        from .fees import filled, split_pnl
+        why = split_pnl(filled(store, m, ZoneInfo(str(mc.get("timezone", "UTC")))), mc, out["total_pnl"], day)
+        if out["bench_total_pct"] is not None:
+            why["index_would_be"] = round(start_cap * out["bench_total_pct"], 4)
+        out["why"] = why
+    except Exception:
+        pass
     close = prev_close = None
     if state is not None:
         c = state.panel["close"]

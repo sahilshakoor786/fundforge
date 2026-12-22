@@ -95,7 +95,8 @@ class Engine:
                 log.info("%s: paper mode -> simulated fills (OpenAlgo is used only in live mode)", m)
             b = PaperBroker(m, self.store, float(mc.get("starting_capital", 100000)),
                             float(mc.get("cost_bps_per_side", 10)), throttle=self.throttle,
-                            flat_fee_per_sell=float(mc.get("flat_fee_per_sell", 0) or 0))
+                            flat_fee_per_sell=float(mc.get("flat_fee_per_sell", 0) or 0),
+                            terms=mc, today=lambda m=m: self.today(m), tz=self.markets[m].tz)
         self._brokers[m] = b
         return b
 
@@ -559,6 +560,61 @@ class Engine:
         from .daily_report import market_summary
         return market_summary(self.store, self.cfg, m, state or self._states.get(m))
 
+    def drop_wasteful_sells(self, m: str, orders: list, day: str, must_go: set[str]) -> list:
+        """A share bought only days ago is not swapped again when the sale would cost more than 0.4% of it
+        (22 Dec: two such quick sales were most of India's loss). Bad news and manipulation flags still sell."""
+        mc = self.cfg.market(m)
+        keep_days = int(mc.get("min_hold_days", 0) or 0)
+        if not keep_days:
+            return orders
+        from .fees import fee_terms, filled, order_fee
+        k = fee_terms(mc, day)
+        bought = {t: d for d, t, side, _, _ in filled(self.store, m, self.markets[m].tz) if side == "BUY"}
+        out = []
+        for o in orders:
+            if o.side == "SELL" and o.ticker in bought and o.ticker not in must_go:
+                share = order_fee("SELL", o.qty, o.ref_price, k["cost"], k["flat"], k["min_fee"]) / (o.qty * o.ref_price)
+                age = self._trading_days_since(m, bought[o.ticker].isoformat(), date.fromisoformat(day))
+                if share > 0.004 and age < keep_days:
+                    log.info("%s: kept %s (bought %d trading days ago; selling costs %.1f%%)", m, o.ticker, age, share * 100)
+                    continue
+            out.append(o)
+        return out
+
+    def job_sweep(self, m: str) -> list:
+        """Put idle cash into the market's own funds. Buying costs about 0.2% and no sale fee, so money that would
+        wait for the next yearly rebalance (or was just added) starts working. Never sells anything."""
+        from .data.lots import lots_for
+        from .pipeline import funds_of
+        from .strategy.portfolio import sweep_orders
+        mc, b, day = self.cfg.market(m), self.broker(m), self.today(m).isoformat()
+        self.store.kv_set(f"last_sweep:{m}", day)
+        funds, small = funds_of(self.cfg, m), float(mc.get("sweep_min", 0) or 0)
+        if not funds or not small or b.cash() < small:
+            return []
+        held = b.positions()
+        state = self._state(m)
+        last = state.panel["close"].iloc[-1].dropna().to_dict()
+        prices = {**last, **{t: p for t, p in self.pipe.provider.latest_prices(sorted(set(funds) | set(held))).items() if p and p > 0}}
+        equity, cash = b.equity(prices), b.cash()
+        cap = float(market_param(self.cfg, m, "max_position_pct", "risk", 0.15))
+        frac, lots = bool(mc.get("allow_fractional", False)), lots_for(self.cfg, m)
+        orders = sweep_orders(funds, equity, cash, prices, held, lots, frac, cap, small,
+                              1 - float(self.cfg.get("risk.max_gross_exposure", 0.95)))
+        dec = self.risk.check_orders(m, orders, equity, cash, held, last, (pd.Timestamp(day) - state.dates[-1]).days, day,
+                                     float(mc.get("cost_bps_per_side", 10)), frac, max_position_pct=cap, lots=lots)
+        done = []
+        for o in dec.approved:
+            cid = f"FF-{m}-{day}-{o.ticker}-BUY-SWEEP"
+            if o.qty * o.ref_price < small * 0.9 or self.store.order_exists(cid):
+                continue
+            r = b.place(o.ticker, "BUY", o.qty, prices[o.ticker], cid)
+            self.store.record_order(m, o.ticker, "BUY", o.qty, r.avg_price or prices[o.ticker], r.status, "idle cash", self.mode, r.broker_id, cid)
+            done.append(o)
+        if done:
+            self.notifier.send(f"{m}: idle cash put to work: " + ", ".join(f"{o.qty:g} {o.ticker}" for o in done))
+        return done
+
     def job_rebalance(self, m: str, flatten: bool = False, state: MarketState | None = None,
                       force: bool = False) -> dict:
         mc = self.cfg.market(m)
@@ -568,6 +624,7 @@ class Engine:
         held_q = b.positions()
         d = state.dates[-1]
         data_age = (pd.Timestamp(day) - d).days
+        banned: set = set()
         if flatten:
             targets, table = {}, pd.DataFrame()
         else:
@@ -609,6 +666,8 @@ class Engine:
                                    float(self.cfg.get("strategy.rebalance_band", 0.03)),
                                    bool(mc.get("allow_fractional", False)),
                                    float(market_param(self.cfg, m, "max_position_pct", "risk", 0.15)))
+        if not flatten:
+            orders = self.drop_wasteful_sells(m, orders, day, set(banned))
         # optional LLM veto on NEW buys only
         vetoed = []
         if self.cfg.get("llm_review.enabled", False) and self.llm.available and not flatten:
@@ -769,6 +828,9 @@ class Engine:
                         self.store.kv_set(f"forced_rebalance:{m}", fid)
                     return self.job_rebalance(m)
                 jobs.append((f"rebalance:{m}", _reb))
+            if (self.cfg.market(m).get("sweep_min") and self.store.kv_get(f"last_sweep:{m}") != today.isoformat()
+                    and reb_at + timedelta(minutes=5) <= local < mk.local_dt(today, mk.close) - timedelta(minutes=20)):
+                jobs.append((f"sweep:{m}", lambda m=m: self.job_sweep(m)))
         week = now_utc.strftime("%G-W%V")
         if now_utc.weekday() == 5 and self.store.kv_get("last_retrain") != week:
             jobs.append(("retrain", lambda w=week: (self.job_retrain(), self.store.kv_set("last_retrain", w))))
