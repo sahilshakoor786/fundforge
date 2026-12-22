@@ -1098,3 +1098,31 @@ def test_world_lab_rules_use_only_the_past_and_account_pays_costs():
     m = pd.Series(rng.normal(0, 0.01, 900), index=idx)
     extra, t = alpha_t(m * 0.5 + 0.0005, m)
     assert abs(extra - 0.126) < 1e-6 and t > 100
+
+
+def test_ipo_lab_reads_pages_and_prices_the_lottery():
+    from fundforge.backtest import ipo_lab as I
+    row = ('<table><tr><td><a href="https://www.ipoguru.in/ipo/abc-ltd-ipo">ABC Ltd IPO</a></td><td>18 Dec 2026</td><td>₹127</td>'
+           '<td>₹166</td><td>+30.71%</td><td>132.55x</td><td>₹1329.36 Cr</td></tr><tr><td>Open IPO</td></tr></table>')
+    r = I.parse_list(row)
+    assert len(r) == 1 and r[0]["slug"] == "abc-ltd-ipo" and (r[0]["issue"], r[0]["open"]) == (127, 166)
+    r2 = I.parse_list(row.replace("₹127", "127").replace("₹166", "166").replace("₹1329.36", "1329.36"))
+    assert (r2[0]["issue"], r2[0]["open"]) == (127, 166)
+    s = I.parse_subs('<p>SBI Funds Management IPO was subscribed 41.66 times when bidding closed on 16 Jul 2026: QIB 140.11x, '
+                     'NII 22.51x, Retail 3.6x.</p><div>~43.8% chance per PAN - 47,56,603 applicants for 20,81,741 allotment slots. '
+                     'Winners get exactly <strong>1 lot (₹14,924)</strong></div>')
+    assert s["qib"] == 140.11 and s["retail"] == 3.6 and abs(s["odds"] - 0.438) < 1e-9 and s["lot"] == 14924
+    assert I.parse_subs("<p>nothing here</p>") is None
+    rng = np.random.default_rng(0)
+    rows = []
+    for i in range(300):
+        q, day = float(rng.choice([2, 60])), pd.Timestamp("2023-01-02") + pd.Timedelta(days=int(i * 4.8))
+        rows.append({"slug": f"x{i}", "listed": (day + pd.Timedelta(days=3)).strftime("%Y-%m-%d"), "issue": 100.0,
+                     "open": 100 * (1 + (0.2 if q == 60 else -0.05) + rng.normal(0, 0.05)), "total": q, "closed": day.strftime("%d %b %Y"),
+                     "qib": q, "nii": q, "retail": 4.0 if q == 60 else 0.8, "odds": 0.3 if q == 60 else 1.0, "odds_real": True, "lot": 15000.0})
+    d = I.prepare(pd.DataFrame(rows))
+    hot = d[d.qib == 60]
+    assert hot.worth.mean() > 600 and d[d.qib == 2].worth.mean() < -500      # cold IPOs: always drawn, usually a loss
+    a = I.account(hot[hot.listed.dt.year == 2025], 1, 500)
+    assert a["drawn"] <= a["applied"] <= 80 and a["mean"] > 0
+    assert "2026: PASS" in I.report(pd.DataFrame(rows))
