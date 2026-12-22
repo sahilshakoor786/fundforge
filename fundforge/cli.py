@@ -196,6 +196,8 @@ def main(argv=None) -> None:
     p.add_argument("--fx", default="", help='e.g. {"USD": 90.1, "HKD": 11.6}')
     p.add_argument("--log-url", default="")
     p.add_argument("--out", default="reports/email.html")
+    p = sub.add_parser("remark", help="correct the saved daily numbers with real closing prices")
+    p.add_argument("--id", default="remark"); p.add_argument("--out", default="reports/ledger_fix.txt")
     p = sub.add_parser("preview", help="what each market would buy now with the live settings (no orders)")
     p.add_argument("--out", default="reports/preview.txt")
     p = sub.add_parser("strategy-lab", help="fair head-to-head of stock pickers and risk controls")
@@ -245,6 +247,9 @@ def main(argv=None) -> None:
     if args.cmd == "email-render":
         from .email_report import cmd_email_render
         return cmd_email_render(cfg, args)
+    if args.cmd == "remark":
+        from .remark import cmd_remark
+        return cmd_remark(cfg, args)
     if args.cmd == "preview":
         from .preview import cmd_preview
         return cmd_preview(cfg, args)

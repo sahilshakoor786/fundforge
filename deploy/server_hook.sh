@@ -107,6 +107,10 @@ fi
 if ! grep -q "strategy-lab v1" reports/strategy_lab.txt 2>/dev/null && ! pgrep -f "fundforge.*[s]trategy-lab" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG strategy-lab > reports/strategy_lab_log.txt 2>&1 &
 fi
+# Once: re-value the saved days at real closing prices (stale-price bug found 22 Dec).
+if ! grep -q "ledger-fix-1" reports/ledger_fix.txt 2>/dev/null; then
+  sudo -u fundforge timeout 280 $PY -m fundforge -c $CFG remark --id ledger-fix-1 > reports/ledger_fix_log.txt 2>&1
+fi
 # Preview: what each market would buy now with the live settings (after every update, no orders).
 if ! pgrep -f "fundforge.*[p]review" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG preview > reports/preview_log.txt 2>&1 &

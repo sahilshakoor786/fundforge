@@ -8,11 +8,13 @@ SyntheticProvider - realistic fake markets (factor structure, regimes, planted
 from __future__ import annotations
 
 import logging
+import os
 import time as _time
 from abc import ABC, abstractmethod
-from datetime import date, timedelta
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from zlib import crc32
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -42,6 +44,25 @@ def to_panel(hist: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     return out
 
 
+# exchange close per ticker suffix (Yahoo style); anything else is treated as US
+_CLOSE = {".NS": ("Asia/Kolkata", dtime(15, 30)), ".BO": ("Asia/Kolkata", dtime(15, 30)),
+          ".HK": ("Asia/Hong_Kong", dtime(16, 0)), ".SS": ("Asia/Shanghai", dtime(15, 0)),
+          ".SZ": ("Asia/Shanghai", dtime(15, 0)), "^NSEI": ("Asia/Kolkata", dtime(15, 30)),
+          "^BSESN": ("Asia/Kolkata", dtime(15, 30)), "^HSI": ("Asia/Hong_Kong", dtime(16, 0))}
+SETTLE = timedelta(minutes=15)          # free data is delayed: the final bar appears a little after the close
+
+
+def last_close_moment(ticker: str, now: datetime | None = None) -> datetime:
+    """When this ticker's exchange last closed (weekdays; holidays only cost an extra look)."""
+    tz, close = _CLOSE.get(ticker) or _CLOSE.get(ticker[-3:]) or ("America/New_York", dtime(16, 0))
+    zone = ZoneInfo(tz)
+    local = (now or datetime.now(timezone.utc)).astimezone(zone)
+    d = local.date()
+    while d.weekday() >= 5 or datetime.combine(d, close, tzinfo=zone) > local:
+        d -= timedelta(days=1)
+    return datetime.combine(d, close, tzinfo=zone)
+
+
 # ----------------------------------------------------------------------------
 class YFinanceProvider(PriceProvider):
     def __init__(self, cache_dir: str | Path, chunk: int = 40, pause_s: float = 1.5):
@@ -49,6 +70,7 @@ class YFinanceProvider(PriceProvider):
         self.cache.mkdir(parents=True, exist_ok=True)
         self.chunk = chunk
         self.pause_s = pause_s
+        self._tried: dict[str, float] = {}      # last download attempt per ticker (to space retries)
 
     def _cache_path(self, t: str) -> Path:
         safe = t.replace("^", "IDX_").replace("/", "_").replace("&", "AND")
@@ -82,6 +104,42 @@ class YFinanceProvider(PriceProvider):
         df = pd.read_csv(p, index_col=0, parse_dates=True)
         return df[COLS] if set(COLS) <= set(df.columns) else None
 
+    def _up_to_date(self, t: str, cached: pd.DataFrame, end: date) -> bool:
+        """True only if the cache holds the FINAL bar of the last finished session. A bar saved
+        while the market was open is a half-day price and must be downloaded again."""
+        closed = last_close_moment(t)
+        target = min(end, closed.date())
+        last = cached.index[-1].date()
+        if target < closed.date():                          # asked about the past only
+            return last >= target
+        try:
+            saved = datetime.fromtimestamp(self._cache_path(t).stat().st_mtime, timezone.utc)
+        except OSError:
+            return False
+        if last >= target and saved >= closed + SETTLE:
+            return True
+        return _time.time() - self._tried.get(t, 0) < 240    # tried a moment ago: don't hammer Yahoo
+
+    @staticmethod
+    def _join(old: pd.DataFrame, new: pd.DataFrame) -> tuple[pd.DataFrame, float]:
+        """Put new bars on top of cached ones. Yahoo rewrites old prices after dividends and splits,
+        so the cached part is rescaled to match; returns (joined, scale applied to the old part)."""
+        ratio = 1.0
+        both = new.index.intersection(old.index[:-1])       # the last cached bar may be a half-day price
+        if len(both) and float(old.at[both[0], "close"]) > 0:
+            ratio = float(new.at[both[0], "close"]) / float(old.at[both[0], "close"])
+        head = old[old.index < new.index[0]].copy()
+        if abs(ratio - 1) > 1e-4:
+            head[["open", "high", "low", "close"]] *= ratio
+        df = pd.concat([head, new])
+        return df[~df.index.duplicated(keep="last")].sort_index(), ratio
+
+    def _save(self, t: str, df: pd.DataFrame) -> None:
+        p = self._cache_path(t)                             # two services share the cache: swap in one step
+        tmp = p.with_suffix(f".{os.getpid()}.tmp")
+        df.to_csv(tmp)
+        os.replace(tmp, p)
+
     def history(self, tickers, start, end=None):
         import yfinance as yf  # imported lazily so tests don't need it
 
@@ -96,16 +154,17 @@ class YFinanceProvider(PriceProvider):
                 if start < self._filled_from(t, cached) - timedelta(days=7):
                     need[t] = start
                     continue
-                last = cached.index[-1].date()
-                if (end - last).days <= 1:
+                if self._up_to_date(t, cached, end):
                     continue
-                need[t] = max(start, last - timedelta(days=7))
+                need[t] = max(start, cached.index[-1].date() - timedelta(days=10))
             else:
                 need[t] = start
         todo = list(need)
         for i in range(0, len(todo), self.chunk):
             batch = todo[i:i + self.chunk]
             fetch_start = min(need[t] for t in batch)
+            for t in batch:
+                self._tried[t] = _time.time()
             try:
                 raw = yf.download(batch, start=fetch_start.isoformat(),
                                   end=(end + timedelta(days=1)).isoformat(), auto_adjust=True,
@@ -116,22 +175,37 @@ class YFinanceProvider(PriceProvider):
             for t in batch:
                 try:
                     df = raw[t] if isinstance(raw.columns, pd.MultiIndex) else raw
-                    df = df.rename(columns=str.lower)[COLS].dropna(how="all")
+                    df = df.rename(columns=str.lower)[COLS].dropna(subset=["close"])
                 except Exception:
                     continue
                 if df.empty:
                     continue
                 df.index = pd.to_datetime(df.index).tz_localize(None)
                 if t in out:
-                    df = pd.concat([out[t], df])
-                    df = df[~df.index.duplicated(keep="last")].sort_index()
+                    df, ratio = self._join(out[t], df)
+                    if abs(ratio - 1) > 0.15:               # a split: volumes change too, take it all again
+                        full = self._full(t, self._filled_from(t, out[t]), end)
+                        df = full if full is not None else df
                 out[t] = df
-                df.to_csv(self._cache_path(t))
+                self._save(t, df)
                 self._set_filled_from(t, need[t])
             if i + self.chunk < len(todo):
                 _time.sleep(self.pause_s)
         lo = pd.Timestamp(start)
         return {t: df[df.index >= lo] for t, df in out.items() if len(df)}
+
+    def _full(self, t: str, start: date, end: date) -> pd.DataFrame | None:
+        import yfinance as yf
+        try:
+            raw = yf.download([t], start=start.isoformat(), end=(end + timedelta(days=1)).isoformat(),
+                              auto_adjust=True, group_by="ticker", threads=False, progress=False)
+            df = raw[t] if isinstance(raw.columns, pd.MultiIndex) else raw
+            df = df.rename(columns=str.lower)[COLS].dropna(subset=["close"])
+            df.index = pd.to_datetime(df.index).tz_localize(None)
+            return df if len(df) else None
+        except Exception as e:
+            log.warning("full re-download failed for %s: %s", t, e)
+            return None
 
     def latest_prices(self, tickers):
         """Intraday last trade (1-minute bars); falls back to last close."""

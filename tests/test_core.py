@@ -842,3 +842,103 @@ def test_bounce_side_test_buys_after_big_drop_and_sells_next_close(tmp_path):
     assert out["trades"] == 1 and abs(out["total_pct"] - (98.94 / 97 - 1 - 0.001)) < 1e-9
     assert Engine.bounce_shadow(fake, "US", st) is None
     assert "bounce" in _shadow_row({"bounce_shadow": out})
+
+
+def _yahoo_with(monkeypatch, tmp_path, frames):
+    """YFinanceProvider whose downloads return frames[ticker] (sliced to the asked dates)."""
+    import sys, types
+    from fundforge.data.prices import YFinanceProvider
+    calls = []
+
+    def dl(batch, start=None, end=None, **k):
+        calls.append((tuple(batch), start))
+        out = {}
+        for t in batch:
+            f = frames[t]
+            out[t] = f[(f.index >= start) & (f.index < end)].rename(columns=str.capitalize)
+        return pd.concat(out, axis=1)
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=dl))
+    return YFinanceProvider(tmp_path, pause_s=0), calls
+
+
+def _bars(closes, last):
+    idx = pd.bdate_range(end=last, periods=len(closes))
+    return pd.DataFrame({k: closes for k in ("open", "high", "low", "close")} | {"volume": 1e6}, index=idx, dtype=float)
+
+
+def test_half_day_price_is_replaced_by_the_real_close(tmp_path, monkeypatch):
+    """22 Dec bug: prices saved in the morning were reused as the day's close."""
+    import os
+    from datetime import timedelta
+    from fundforge.data import prices as pr
+    closed = pr.last_close_moment("AAA.NS")
+    day = closed.date()
+    frames = {"AAA.NS": _bars([100.0, 101, 102, 103], day)}
+    p, calls = _yahoo_with(monkeypatch, tmp_path, frames)
+    p.history(["AAA.NS"], day - timedelta(days=20))
+    f = p._cache_path("AAA.NS")
+    morning = (closed - timedelta(hours=5)).timestamp()       # pretend it was saved during the session
+    os.utime(f, (morning, morning)); p._tried.clear()
+    frames["AAA.NS"].iloc[-1, 3] = 110.0                      # the real close was different
+    assert p.history(["AAA.NS"], day - timedelta(days=20))["AAA.NS"]["close"].iloc[-1] == 110.0
+    n = len(calls)
+    late = (closed + timedelta(hours=1)).timestamp()
+    os.utime(f, (late, late)); p._tried.clear()
+    p.history(["AAA.NS"], day - timedelta(days=20))
+    assert len(calls) == n                                    # final bar in hand: no more downloads
+    # yesterday's bar only (what happened to Hong Kong): must look again
+    frames["AAA.NS"].iloc[:-1].to_csv(f); os.utime(f, (late, late)); p._tried.clear()
+    assert p.history(["AAA.NS"], day - timedelta(days=20))["AAA.NS"].index[-1].date() == day
+
+
+def test_old_prices_follow_a_dividend_or_split(tmp_path, monkeypatch):
+    from fundforge.data.prices import YFinanceProvider
+    old = _bars([100.0, 100, 100, 100, 100], "2026-12-18")
+    new = _bars([49.0, 49, 50, 50], "2026-12-21")             # 1:2 split, Yahoo halved the past
+    joined, ratio = YFinanceProvider._join(old, new)
+    assert abs(ratio - 0.49) < 1e-9 and joined["close"].max() <= 50   # no fake -50% day
+
+
+def test_ledger_replays_orders_at_real_closes(tmp_path):
+    from zoneinfo import ZoneInfo
+    from datetime import date
+    from fundforge.execution.paper import PaperBroker
+    from fundforge.ledger import rebuild_equity
+    from fundforge.storage import Store
+    cfg = Config.load("config/paper_3day.yaml", overrides={"db_path": str(tmp_path / "l.db")})
+    st = Store(str(tmp_path / "l.db"))
+    b = PaperBroker("NSE", st, 10000, 12, flat_fee_per_sell=16)
+    for i, (t, side, q, px, ts) in enumerate([("A", "BUY", 10, 100, "2026-12-21T06:00:00+00:00"),
+                                              ("A", "SELL", 4, 120, "2026-12-22T06:00:00+00:00")]):
+        r = b.place(t, side, q, px, f"c{i}")
+        st.record_order("NSE", t, side, q, r.avg_price, "filled", "", "paper", client_id=f"c{i}", ts=ts)
+    st.record_equity("NSE", 1.0, 1.0, None, "paper", ts="2026-12-21")                # a wrong old number
+    idx = pd.to_datetime(["2026-12-21", "2026-12-22"])
+    close = pd.DataFrame({"A": [110.0, 130.0]}, index=idx)
+    ch = rebuild_equity(st, cfg, "NSE", close, pd.Series([1.0, 2.0], index=idx), ZoneInfo("Asia/Kolkata"), date(2026, 12, 22))
+    eq = st.equity_curve("NSE").set_index("ts")["equity"]
+    day1 = 10000 - 10 * 100 * 1.0005 * 1.0012 + 10 * 110
+    assert abs(eq["2026-12-21"] - day1) < 1e-6 and abs(eq["2026-12-22"] - (b.cash() + 6 * 130)) < 1e-6
+    assert len(ch) == 2
+    st.set_cash("NSE", 5.0)                                   # doesn't reconcile: touch nothing
+    assert rebuild_equity(st, cfg, "NSE", close * 2, pd.Series([1.0, 2.0], index=idx), ZoneInfo("Asia/Kolkata"),
+                          date(2026, 12, 22)) == []
+
+
+def test_close_job_waits_for_final_prices(tmp_path):
+    from fundforge.engine import Engine
+    cfg = Config.load("config/paper_3day.yaml", overrides={"db_path": str(tmp_path / "w.db"),
+                                                           "data": {"provider": "synthetic"}})
+    cfg.set("markets.NSE.universe", "nse_large")
+    e = Engine(cfg)
+    e.cfg.set("data.provider", "yfinance")
+    e.closes_ready = lambda m, s: False
+    mk = e.markets["NSE"]
+    from datetime import datetime as dt
+    mk_now = dt.combine(date(2026, 12, 22), dt.strptime("15:55", "%H:%M").time(), tzinfo=mk.tz)
+    type(mk).now, keep = (lambda self: mk_now), type(mk).now
+    try:
+        assert e.job_daily("NSE") == {"waiting": True}
+    finally:
+        type(mk).now = keep
+    assert e.store.equity_curve("NSE").empty                 # nothing wrong gets saved

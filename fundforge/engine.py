@@ -411,10 +411,53 @@ class Engine:
              if p and close.get(t) == close.get(t)]
         return float(np.mean(r)) if r else 0.0
 
+    def fix_ledger(self, m: str, state: MarketState) -> list[dict]:
+        """Re-value recent days at their real closes, and give the risk rules the corrected history."""
+        from .ledger import rebuild_equity
+        d = min(state.dates[-1].date(), self.markets[m].last_completed_session())
+        changes = rebuild_equity(self.store, self.cfg, m, state.panel["close"], state.bench,
+                                 self.markets[m].tz, d, self.mode)
+        for c in changes:
+            if c["was"] is not None:
+                log.warning("ledger: %s %s corrected %.2f -> %.2f", m, c["day"], c["was"], c["now"])
+        curve = self.store.equity_curve(m)
+        before = curve[curve["ts"].str[:10] < d.isoformat()] if len(curve) else curve
+        if changes and len(before):
+            start = float(self.cfg.market(m).get("starting_capital", 0))
+            self.store.kv_set(f"peak:{m}", max(start, float(before["equity"].max())))
+            self.store.kv_set(f"last_equity:{m}", float(before["equity"].iloc[-1]))
+            self.store.kv_set(f"last_equity_day:{m}", str(before["ts"].iloc[-1])[:10])
+        return changes
+
+    def closes_ready(self, m: str, state: MarketState) -> bool:
+        """Has the final price of today's session arrived for everything we hold and the index?"""
+        want = self.markets[m].last_completed_session()
+        if state.dates[-1].date() < want:
+            return False
+        need = list(self.broker(m).positions())
+        bt = self.cfg.market(m).get("benchmark")
+        hist = self.pipe.provider.history(need + ([bt] if bt else []), want - timedelta(days=15))
+        return all(t in hist and hist[t].index[-1].date() >= want for t in need + ([bt] if bt else []))
+
     def job_daily(self, m: str) -> dict:
         state = self._state(m)
+        if not self.sim_date and self.cfg.get("data.provider") != "synthetic" and not self.closes_ready(m, state):
+            mk = self.markets[m]
+            late = (mk.now() - mk.local_dt(mk.now().date(), mk.close)).total_seconds() / 60
+            if 0 <= late < 180:                       # Yahoo is slow today: wait, never use an old price
+                log.info("%s close: final prices not in yet, trying again shortly", m)
+                self.store.kv_set(f"daily_wait:{m}", datetime.now(timezone.utc).isoformat())
+                return {"waiting": True}
+            self.notifier.send(f"⚠️ {m}: final closing prices never arrived today. No daily number was saved; "
+                               "it will be filled in from the real close next time.")
+            return {"skipped": True}
         d = state.dates[-1]
         b = self.broker(m)
+        if not self.sim_date:
+            try:
+                self.fix_ledger(m, state)
+            except Exception:
+                log.exception("ledger rebuild failed")
         last_close = state.panel["close"].iloc[-1].dropna().to_dict()
         equity = b.equity(last_close)
         cash = b.cash()
@@ -687,8 +730,15 @@ class Engine:
             if not mk.is_trading_day(today):
                 continue
             close_plus = mk.local_dt(today, mk.close) + timedelta(minutes=20)
-            if local >= close_plus and self.store.kv_get(f"last_daily:{m}") != today.isoformat():
-                jobs.append((f"daily:{m}", lambda m=m, t=today: (self.job_daily(m), self.store.kv_set(f"last_daily:{m}", t.isoformat()))))
+            waited = self.store.kv_get(f"daily_wait:{m}")
+            soon = waited and (now_utc - datetime.fromisoformat(waited)).total_seconds() < 300
+            if local >= close_plus and self.store.kv_get(f"last_daily:{m}") != today.isoformat() and not soon:
+                def _daily(m=m, t=today):
+                    out = self.job_daily(m)
+                    if not (out or {}).get("waiting"):
+                        self.store.kv_set(f"last_daily:{m}", t.isoformat())
+                    return out
+                jobs.append((f"daily:{m}", _daily))
             reb_at = mk.local_dt(today, mk.rebalance_time)
             last_reb = self.store.kv_get(f"last_rebalance:{m}")
             # one extra rebalance after a fix: set markets.<M>.force_rebalance_id to a new value

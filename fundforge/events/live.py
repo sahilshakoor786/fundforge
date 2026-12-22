@@ -20,6 +20,7 @@ import time as _time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from ..data.prices import YFinanceProvider
@@ -432,7 +433,7 @@ class EventTrader:
             c = df["close"]
             b = bx["close"].reindex(df.index).ffill()
             rel = (c.iloc[-1] / c.iloc[-6]) / (b.iloc[-1] / b.iloc[-6]) - 1
-            if rel > -drop:
+            if not np.isfinite(rel) or rel > -drop:       # a missing price is not a crash
                 continue
             bad = self.store.query_df("SELECT COUNT(*) AS n FROM news_live WHERE ticker=? AND kind='fraud_default' "
                                       "AND ts >= ?", (t, (datetime.utcnow() - timedelta(days=7)).isoformat()))
