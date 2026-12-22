@@ -42,7 +42,7 @@ class BacktestResult:
 
 def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None,
                  n_trials: int = 1, kill_cooloff_days: int = 20, progress: bool = False) -> BacktestResult:
-    from ..pipeline import strategy_cfg
+    from ..pipeline import funds_of, strategy_cfg
     mc = cfg.market(state.market)
     s = strategy_cfg(cfg, state.market)
     risk = cfg.get("risk", {})
@@ -182,7 +182,7 @@ def run_backtest(state: MarketState, cfg: Config, preds: pd.Series | None = None
         # 4) decide (every N days) using info up to today's close
         if i % every == 0 and d in pred_wide.index:
             scores = pred_wide.loc[d].dropna()
-            if len(scores) >= 5 or str(s.get("pattern", "")).startswith("fund:"):
+            if len(scores) >= 5 or funds_of(cfg, state.market):
                 scores = scores.drop(labels=[t for t, until in blocked.items() if until >= i and t in scores.index])
                 targets, table, banned = compute_targets(state, d, scores, set(shares) - stop_sells, cfg, equity=eq)
                 targets = {t: w for t, w in targets.items() if t not in stop_sells}

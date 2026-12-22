@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from .config import Config
-from .pipeline import Pipeline, compute_targets, risk_exposure, strategy_cfg
+from .pipeline import Pipeline, compute_targets, funds_of, risk_exposure, strategy_cfg
 
 
 def cmd_preview(cfg: Config, args) -> None:
@@ -19,7 +19,9 @@ def cmd_preview(cfg: Config, args) -> None:
             continue
         st = Pipeline(cfg).build(m)
         d = st.dates[-1]
-        if pat == "ai_monthly":
+        if funds_of(cfg, m):
+            sc = pd.Series(1.0, index=list(funds_of(cfg, m)))
+        elif pat == "ai_monthly":
             from .backtest.strategy_lab import ai_scores_now
             sc = ai_scores_now(st.panel, st.bench, st.eligible).rank(pct=True)
         else:
@@ -32,7 +34,11 @@ def cmd_preview(cfg: Config, args) -> None:
                  f"{risk_exposure(st, d, control):.0%}, {len(sc)} stocks scored")
         px = st.panel["close"].iloc[-1]
         for tk, w in sorted(t.items(), key=lambda x: -x[1]):
-            L.append(f"   BUY {tk:<14} weight {w:.0%}  price {px.get(tk, float('nan')):,.2f}")
+            from .data.lots import lots_for
+            lot, p1 = lots_for(cfg, m)[tk], float(px.get(tk, float("nan")))
+            ok = bool(cfg.market(m).get("allow_fractional")) or w * eq >= lot * p1
+            L.append(f"   BUY {tk:<14} weight {w:.0%}  price {p1:,.2f}  lot {lot}" + ("" if ok else
+                     f"  -> CAN'T AFFORD: one lot costs {lot * p1:,.0f}"))
         L.append("   top 10 by score: " + ", ".join(
             f"{tk}{' (' + f + ')' if f else ''}" for tk, f in table["flags"].head(10).items()))
     txt = "\n".join(L) + "\n"

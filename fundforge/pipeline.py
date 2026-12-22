@@ -36,6 +36,10 @@ def make_provider(cfg: Config) -> PriceProvider:
     return YFinanceProvider(cfg.resolve(cfg.get("data.cache_dir", "data/cache")))
 
 
+FUND_NAMES = {"SPY": "S&P 500 fund", "NIFTYBEES.NS": "NIFTY 50 fund", "JUNIORBEES.NS": "NIFTY Next 50 fund",
+              "GOLDBEES.NS": "Gold fund", "2800.HK": "Hang Seng fund"}
+
+
 @dataclass
 class MarketState:
     market: str
@@ -72,16 +76,15 @@ class Pipeline:
     def load_prices(self, market: str, end: date | None = None) -> tuple[dict, pd.DataFrame, pd.Series, dict]:
         mc = self.cfg.market(market)
         names = get_universe(mc["universe"])
-        fund = fund_of(self.cfg, market)
-        if fund:
-            names = {**names, fund: "index fund"}
+        funds = funds_of(self.cfg, market)
+        names = {**names, **{t: names.get(t, FUND_NAMES.get(t, "index fund")) for t in funds}}
         years = int(self.cfg.get("data.history_years", 6))
         end = end or date.today()
         start = end - timedelta(days=int(365.25 * years))
         tickers = list(names)
         bench_t = mc.get("benchmark")
         hist = self.provider.history(tickers + ([bench_t] if bench_t and bench_t not in tickers else []), start, end)
-        bench_df = (hist.get(bench_t) if bench_t == fund else hist.pop(bench_t, None)) if bench_t else None
+        bench_df = (hist.get(bench_t) if bench_t in funds else hist.pop(bench_t, None)) if bench_t else None
         hist = {t: df for t, df in hist.items() if t in names and len(df) > 260}
         panel = to_panel(hist)
         idx = panel["close"].index
@@ -194,10 +197,17 @@ def spike_flags(state: MarketState, d: pd.Timestamp, universe: list[str]) -> set
     return out
 
 
-def fund_of(cfg: Config, market: str) -> str | None:
-    """Ticker when this market simply holds a fund (strategy.pattern: "fund:SPY"), else None."""
-    pat = str(strategy_cfg(cfg, market).get("pattern") or "")
-    return pat[5:] if pat.startswith("fund:") else None
+def funds_of(cfg: Config, market: str) -> dict[str, float]:
+    """{fund: share of the money} when this market simply holds funds, else {}.
+    strategy.pattern: "fund:SPY" (one fund) or "funds" with strategy.funds: {A: 1, B: 1, C: 1}."""
+    sm = strategy_cfg(cfg, market)
+    pat = str(sm.get("pattern") or "")
+    if pat.startswith("fund:"):
+        return {pat[5:]: 1.0}
+    if pat == "funds":
+        f = {str(t): float(w) for t, w in (sm.get("funds") or {}).items() if float(w) > 0}
+        return {t: w / sum(f.values()) for t, w in f.items()}
+    return {}
 
 
 def risk_exposure(state: MarketState, d: pd.Timestamp, control: str) -> float:
@@ -233,13 +243,15 @@ def compute_targets(state: MarketState, d: pd.Timestamp, ml_scores: pd.Series, h
     r = cfg.get("risk", {})
     sv = cfg.get("surveillance", {})
     m = state.market
-    fund = fund_of(cfg, m)
-    if fund:                                    # hold one fund; the risk rule decides how much
-        w = float(r.get("max_gross_exposure", 0.95)) * risk_exposure(
+    funds = funds_of(cfg, m)
+    if funds:                                   # hold funds; the risk rule decides how much
+        gross = float(r.get("max_gross_exposure", 0.95)) * risk_exposure(
             state, d, strategy_cfg(cfg, m).get("risk_control", "plain"))
-        t = {fund: w} if w > 0 else {}
-        return t, pd.DataFrame({"ml": [1.0], "sentiment": [np.nan], "manipulation": [np.nan], "combined": [1.0],
-                                "target_weight": [w], "flags": [""]}, index=[fund]), {}
+        t = {f: w * gross for f, w in funds.items()} if gross > 0 else {}
+        n = len(funds)
+        return t, pd.DataFrame({"ml": [1.0] * n, "sentiment": [np.nan] * n, "manipulation": [np.nan] * n,
+                                "combined": [1.0] * n, "target_weight": [t.get(f, 0.0) for f in funds],
+                                "flags": [""] * n}, index=list(funds)), {}
     exclusions = {x.upper() for x in (exclusions if exclusions is not None else r.get("exclusions", []))}
 
     elig_row = state.eligible.loc[d] if d in state.eligible.index else pd.Series(False, index=ml_scores.index)

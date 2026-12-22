@@ -23,30 +23,28 @@ markets:
     # 21 Dec: universe-lab winner by the pre-set rule (NIFTY 200 + simpler trees: deflated Sharpe
     # 0.90 vs 0.03, 10-day IC +0.021 vs -0.004). Caveat: today's NIFTY 200 members flatter the past.
     universe: nse_200
-    # 21 Dec night: strategy-lab winner by the pre-set rule (fair 2019-2026 head-to-head, real costs):
-    # momentum + trend filter: 28.3%/yr vs NIFTY 11.6%, beat it in both halves, worst fall -15.6%
-    # vs -32.2%, Sharpe 1.41 (AI picker lost the first half). Caveat: today's NIFTY 200 list.
-    # One extra rebalance to move into the new picks.
-    force_rebalance_id: momentum-switch-1
+    # 22 Dec: reality-lab (live code, Rs 10,000, every fee) showed momentum stocks at 15.8%/yr before the
+    # flattery of using today's company list, behind the index fund in 2017-21; fund-lab showed a yearly
+    # rebalanced mix beats the NIFTY fund: better return per risk in both halves of 2012-2026, worst fall
+    # -22% vs -36%, ~2 trades a year. MON100 left out: it trades ~14% above its real value.
+    # The stocks bought on 22 Dec stay until the next planned rebalance, so fees are not paid twice.
+    force_rebalance_id: funds-1
+    force_rebalance_from: '2027-01-06'
+    until_then: momentum stocks
     strategy:
-      pattern: momentum_nse
-      risk_control: trend
-      weighting: equal
-      top_by_turnover: 120        # pick only among the 120 most-traded, exactly as tested
-      signal_weights: {ml: 1.0, sentiment: 0.0, manipulation_penalty: 1.0}   # news failed its test: no say in picks
-      model:
-        num_leaves: 7
-        min_child_samples: 200
+      pattern: funds
+      funds: {NIFTYBEES.NS: 1, JUNIORBEES.NS: 1, GOLDBEES.NS: 1}
+      risk_control: plain
     starting_capital: 10000
     cost_bps_per_side: 12
     min_avg_turnover: 200000000
     min_price: 50
     lot_size: 1
     top_k: 5
-    max_position_pct: 0.25
+    max_position_pct: 0.36
     min_position_value: 1500
     flat_fee_per_sell: 16
-    rebalance_every_days: 10
+    rebalance_every_days: 250     # back to equal shares once a year, as tested
   US:
     enabled: true
     broker: paper
@@ -58,6 +56,11 @@ markets:
     calendar: XNYS
     benchmark: SPY
     universe: us_large
+    # 22 Dec: no stock picker beat the S&P 500 fund on real past member lists (5-11%/yr vs 14%).
+    force_rebalance_id: funds-1
+    strategy:
+      pattern: fund:SPY
+      risk_control: plain
     starting_capital: 200
     cost_bps_per_side: 5
     min_avg_turnover: 50000000
@@ -65,9 +68,9 @@ markets:
     lot_size: 1
     allow_fractional: true
     top_k: 6
-    max_position_pct: 0.25
+    max_position_pct: 0.97
     min_position_value: 25
-    rebalance_every_days: 10
+    rebalance_every_days: 250
   HK:
     enabled: true
     broker: paper
@@ -78,26 +81,25 @@ markets:
     rebalance_time: '10:00'
     calendar: XHKG
     benchmark: ^HSI
-    # 21 Dec night: strategy-lab winner by the pre-set rule: plain momentum on the Hang Seng list:
-    # 17.9%/yr vs HSI -1.2% (2019-2026, real costs), beat it in both halves, above the old bot's 10.7%.
+    # 22 Dec: with real lot sizes and the broker's HK$18 minimum fee, momentum stocks made 5.5%/yr before the
+    # flattery of using today's list. Hold the Hang Seng fund if one lot fits the account, else stay in cash.
     universe: hk_hsi
     strategy:
-      pattern: momentum_nse
+      pattern: fund:2800.HK
       risk_control: plain
-      weighting: equal
-      top_by_turnover: 50
-      signal_weights: {ml: 1.0, sentiment: 0.0, manipulation_penalty: 1.0}
     starting_capital: 10000
     cost_bps_per_side: 20
     min_avg_turnover: 100000000
     min_price: 1
     lot_size: 1000        # used only if a company is missing from the exchange's list
     lots: hkex            # real board lots per company, from HKEX's own list
-    force_rebalance_id: momentum-switch-1    # one extra rebalance into the new picks
+    force_rebalance_id: funds-1
+    force_rebalance_from: '2027-01-07'
+    until_then: momentum stocks
     top_k: 5
-    max_position_pct: 0.3
+    max_position_pct: 0.97
     min_position_value: 500
-    rebalance_every_days: 10
+    rebalance_every_days: 250
 strategy:
   horizon_days: 20
   rebalance_every_days: 5

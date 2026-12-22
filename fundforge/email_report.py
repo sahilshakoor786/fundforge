@@ -152,7 +152,13 @@ def _picker(s: dict) -> str:
     p = s.get("picker") or {}
     if not p:
         return ""
-    return (f"<br>Picks by: {_e(PICKER.get(p.get('pattern'), p.get('pattern')))}"
+    pat = str(p.get("pattern") or "")
+    if pat.startswith("fund:") or pat == "funds":
+        what = "index fund" if pat != "funds" else "mix of 3 funds (NIFTY 50, Next 50, gold)"
+        if p.get("from"):
+            return f"<br>Holds: {_e(p.get('was') or 'stocks')} until {_e(p['from'])}, then {what}"
+        return f"<br>Holds: {what}"
+    return (f"<br>Picks by: {_e(PICKER.get(pat, pat))}"
             f" + {_e(CONTROL.get(p.get('risk_control'), p.get('risk_control')))}")
 
 

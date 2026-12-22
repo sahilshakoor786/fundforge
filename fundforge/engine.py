@@ -136,8 +136,9 @@ class Engine:
     def scores_now(self, m: str, state: MarketState, mdl: CrossSectionalRanker) -> tuple[pd.Timestamp, pd.Series]:
         from .pipeline import strategy_cfg
         pat = strategy_cfg(self.cfg, m).get("pattern")
-        if str(pat or "").startswith("fund:"):
-            return state.dates[-1], pd.Series({pat[5:]: 1.0})
+        from .pipeline import funds_of
+        if funds_of(self.cfg, m):
+            return state.dates[-1], pd.Series(1.0, index=list(funds_of(self.cfg, m)))
         if pat == "ai_monthly":   # the strategy-lab AI: learns monthly from 25 measures, picks today
             from .backtest.pattern_lab import COST_PER_SIDE
             from .backtest.strategy_lab import ai_scores_now
@@ -249,9 +250,9 @@ class Engine:
             if held:
                 names = get_universe(self.cfg.market(m)["universe"])
                 acted = set(self.store.kv_get(f"shock_acted:{m}", []) or [])
-                from .pipeline import fund_of
+                from .pipeline import funds_of
                 for t in held:
-                    if t in queue or self._stop or t == fund_of(self.cfg, m):   # one company's news can't sink a fund
+                    if t in queue or self._stop or t in funds_of(self.cfg, m):   # one company's news can't sink a fund
                         continue
                     try:
                         items = self.news.fetch(t, names.get(t, t), m, 1)
@@ -354,9 +355,8 @@ class Engine:
         if not rec or rec.get("month") != f"{d.year}-{d.month:02d}":
             cols = state.panel["close"].columns
             elig = state.eligible.iloc[-1].reindex(cols).fillna(False).astype(bool)
-            from .pipeline import fund_of
-            if fund_of(self.cfg, m) in elig.index:
-                elig[fund_of(self.cfg, m)] = False                 # the side test is about stocks
+            from .pipeline import funds_of
+            elig[[t for t in funds_of(self.cfg, m) if t in elig.index]] = False    # the side test is about stocks
             if m in TOP_BY_TURNOVER:
                 tov = (state.panel["close"] * state.panel["volume"]).rolling(20, min_periods=15).mean().iloc[-1]
                 elig &= tov.rank(ascending=False).reindex(cols) <= TOP_BY_TURNOVER[m]
@@ -582,8 +582,8 @@ class Engine:
                     targets.pop(t, None)
             from .data.universe import get_universe
             names = get_universe(self.cfg.market(m)["universe"])
-            from .pipeline import fund_of
-            for t in [x for x in targets if held_q.get(x, 0) <= 0 and x != fund_of(self.cfg, m)]:   # check today's news
+            from .pipeline import funds_of
+            for t in [x for x in targets if held_q.get(x, 0) <= 0 and x not in funds_of(self.cfg, m)]:   # check today's news
                 why = self.confirmed_bad_news(m, t, names.get(t, t))
                 if why:
                     targets.pop(t, None)
@@ -650,6 +650,12 @@ class Engine:
         if not table.empty:
             self.store.save_signals(m, str(d.date()), table)
         self.store.kv_set(f"last_rebalance:{m}", day)
+        from .pipeline import funds_of
+        if funds_of(self.cfg, m) and not flatten:      # funds are bought once and kept: a failed buy must be retried
+            now_q, lots = b.positions(), lots_for(self.cfg, m)
+            left = [t for t, w in targets.items() if now_q.get(t, 0) <= 0 and prices.get(t)
+                    and w * equity >= prices[t] * (1e-4 if mc.get("allow_fractional") else lots[t])]
+            self.store.kv_set(f"retry_funds:{m}", left)
         summary = (f"{'🔻 FLATTEN' if flatten else '🔁 Rebalance'} {m} ({self.mode}) — equity {equity:,.0f}\n"
                    + "\n".join(f"{o.side} {o.qty:g} {o.ticker} @ ~{prices.get(o.ticker, 0):,.2f} [{r.status}]"
                                for o, r in placed)
@@ -752,7 +758,10 @@ class Engine:
             last_reb = self.store.kv_get(f"last_rebalance:{m}")
             # one extra rebalance after a fix: set markets.<M>.force_rebalance_id to a new value
             force_id = str(self.cfg.market(m).get("force_rebalance_id") or "")
-            forced = bool(force_id) and self.store.kv_get(f"forced_rebalance:{m}") != force_id
+            force_from = str(self.cfg.market(m).get("force_rebalance_from") or "")      # not before this day
+            forced = (bool(force_id) and self.store.kv_get(f"forced_rebalance:{m}") != force_id
+                      and today.isoformat() >= force_from)
+            forced = forced or (bool(self.store.kv_get(f"retry_funds:{m}")) and last_reb != today.isoformat())
             if reb_at <= local < mk.local_dt(today, mk.close) and (forced or (
                     last_reb != today.isoformat() and self._trading_days_since(m, last_reb, today) >= every)):
                 def _reb(m=m, fid=force_id, f=forced):

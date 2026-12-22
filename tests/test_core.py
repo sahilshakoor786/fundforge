@@ -472,7 +472,7 @@ def test_small_account_skips_stocks_it_cannot_afford_and_takes_the_next_best():
     from fundforge.pipeline import Pipeline, compute_targets
     cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}})
     cfg.set("markets.NSE.universe", "nse_large")
-    cfg.set("markets.NSE.strategy.risk_control", "plain")      # this test is about affordability only
+    _pick_stocks(cfg)                                          # this test is about affordability only
     pipe = Pipeline(cfg)
     st = pipe.build("NSE")
     d = st.panel["close"].index[-1]
@@ -494,6 +494,7 @@ def test_forced_rebalance_runs_once_per_id(tmp_path):
         "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
         "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"}})
     cfg.set("markets.NSE.force_rebalance_id", "fix-1")
+    cfg.set("markets.NSE.force_rebalance_from", "2026-12-21")
     eng = Engine(cfg)
     mk = eng.markets["NSE"]
     day = pd.Timestamp("2026-12-21").date()
@@ -501,6 +502,9 @@ def test_forced_rebalance_runs_once_per_id(tmp_path):
     eng.store.kv_set("last_rebalance:NSE", day.isoformat())          # already rebalanced today
     names = [n for n, _ in eng.due_jobs(now)]
     assert "rebalance:NSE" in names
+    cfg.set("markets.NSE.force_rebalance_from", "2026-12-22")        # planned for a later day: not yet
+    assert "rebalance:NSE" not in [n for n, _ in eng.due_jobs(now)]
+    cfg.set("markets.NSE.force_rebalance_from", "2026-12-21")
     eng.store.kv_set("forced_rebalance:NSE", "fix-1")
     assert "rebalance:NSE" not in [n for n, _ in eng.due_jobs(now)]
 
@@ -861,6 +865,18 @@ def _yahoo_with(monkeypatch, tmp_path, frames):
     return YFinanceProvider(tmp_path, pause_s=0), calls
 
 
+MOMENTUM = {"pattern": "momentum_nse", "risk_control": "plain", "weighting": "equal", "top_by_turnover": 120,
+            "signal_weights": {"ml": 1.0, "sentiment": 0.0, "manipulation_penalty": 1.0}}
+
+
+def _pick_stocks(cfg):
+    """Make NSE a stock-picking market (the live config may hold funds instead)."""
+    cfg.set("markets.NSE.universe", "nse_large")
+    cfg.set("markets.NSE.max_position_pct", 0.25)
+    cfg.set("markets.NSE.strategy", dict(MOMENTUM))
+    return cfg
+
+
 def _bars(closes, last):
     idx = pd.bdate_range(end=last, periods=len(closes))
     return pd.DataFrame({k: closes for k in ("open", "high", "low", "close")} | {"volume": 1e6}, index=idx, dtype=float)
@@ -954,8 +970,7 @@ def test_real_lots_and_slot_size_for_a_small_account(tmp_path, monkeypatch):
     assert {x.ticker: x.qty for x in o} == {"AAA.HK": 1200}      # 400s; one lot of BBB (6,000) doesn't fit
     # India bug of 22 Dec: 5 slots of 19%, but the check allowed 25% -> one slot stayed empty
     cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}})
-    cfg.set("markets.NSE.universe", "nse_large")
-    cfg.set("markets.NSE.strategy.risk_control", "plain")
+    _pick_stocks(cfg)
     st = Pipeline(cfg).build("NSE")
     d = st.panel["close"].index[-1]
     elig = [t for t in st.panel["close"].columns if bool(st.eligible.loc[d].get(t, False))][:12]
@@ -966,12 +981,10 @@ def test_real_lots_and_slot_size_for_a_small_account(tmp_path, monkeypatch):
 
 
 def test_only_most_traded_stocks_can_be_picked_and_news_has_no_say():
-    from fundforge.pipeline import Pipeline, compute_targets, strategy_cfg
+    from fundforge.pipeline import Pipeline, compute_targets
     cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}})
-    cfg.set("markets.NSE.universe", "nse_large")
-    cfg.set("markets.NSE.strategy.risk_control", "plain")
+    _pick_stocks(cfg)
     cfg.set("markets.NSE.strategy.top_by_turnover", 10)
-    assert strategy_cfg(cfg, "NSE")["signal_weights"]["sentiment"] == 0
     st = Pipeline(cfg).build("NSE")
     d = st.panel["close"].index[-1]
     tov = (st.panel["close"] * st.panel["volume"]).iloc[-20:].mean()
@@ -981,20 +994,41 @@ def test_only_most_traded_stocks_can_be_picked_and_news_has_no_say():
     assert t and set(t) <= top
 
 
-def test_market_can_simply_hold_a_fund(tmp_path):
+def test_live_config_holds_funds_and_retries_a_failed_buy(tmp_path):
     from fundforge.engine import Engine
-    from fundforge.pipeline import fund_of
+    from fundforge.pipeline import funds_of
     cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"},
                                                            "db_path": str(tmp_path / "f.db")})
     cfg.set("markets.NSE.universe", "nse_large")
-    cfg.set("markets.NSE.max_position_pct", 0.97)
-    cfg.set("markets.NSE.strategy", {"pattern": "fund:NIFTYBEES.NS", "risk_control": "plain", "weighting": "equal"})
+    three = {"NIFTYBEES.NS", "JUNIORBEES.NS", "GOLDBEES.NS"}
+    assert set(funds_of(cfg, "NSE")) == three and set(funds_of(cfg, "US")) == {"SPY"}
     e = Engine(cfg)
-    assert fund_of(cfg, "NSE") == "NIFTYBEES.NS"
-    out = e.job_rebalance("NSE")
-    pos = e.broker("NSE").positions()
-    assert set(pos) == {"NIFTYBEES.NS"} and out["targets"]["NIFTYBEES.NS"] == pytest.approx(0.95)
-    assert e.broker("NSE").cash() < 0.35 * 10000
+    b = e.broker("NSE")
+    b.place("TCS.NS", "BUY", 1, 500.0, "old")                  # a stock held from before the switch
+    px = {"NIFTYBEES.NS": 280.0, "JUNIORBEES.NS": 800.0, "GOLDBEES.NS": 120.0, "TCS.NS": 500.0}
+    build = e.pipe.build
+
+    def cheap(m, end=None):                                    # give the made-up funds realistic prices
+        st = build(m, end)
+        for t, p in px.items():
+            if t in st.panel["close"]:
+                st.panel["close"].loc[st.panel["close"].index[-1], t] = p
+        return st
+    e.pipe.build = cheap
+    e.pipe.provider.latest_prices = lambda ts: {t: px[t] for t in ts if t in px}
+    e.job_rebalance("NSE")
+    pos = b.positions()
+    assert set(pos) == three and b.cash() < 0.15 * 10000       # the stock is sold, the money is in the funds
+    assert not e.store.kv_get("retry_funds:NSE")
+    # a buy that fails (here: buying blocked by the stop rule) is remembered and tried again
+    e2 = Engine(Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"},
+                                                                 "db_path": str(tmp_path / "g.db")}))
+    e2.cfg.set("markets.NSE.universe", "nse_large")
+    e2.pipe.build, build2 = cheap, None
+    e2.pipe.provider.latest_prices = lambda ts: {t: px[t] for t in ts if t in px}
+    e2.risk.trip_kill("test", "NSE")
+    e2.job_rebalance("NSE")
+    assert set(e2.store.kv_get("retry_funds:NSE")) == three
 
 
 def test_fake_crashes_are_repaired_and_real_ones_kept():

@@ -94,7 +94,8 @@ def market_summary(store: Store, cfg: Config, m: str, state=None) -> dict:
     }
     from .pipeline import strategy_cfg
     sm = strategy_cfg(cfg, m)
-    out["picker"] = {"pattern": sm.get("pattern") or "ai_daily", "risk_control": sm.get("risk_control", "brake")}
+    start = str(cfg.market(m).get("force_rebalance_from") or "")
+    out["picker"] = {"from": start if start > day else None, "was": cfg.market(m).get("until_then"),"pattern": sm.get("pattern") or "ai_daily", "risk_control": sm.get("risk_control", "brake")}
     return out
 
 
