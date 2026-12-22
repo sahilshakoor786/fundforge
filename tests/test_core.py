@@ -995,3 +995,36 @@ def test_market_can_simply_hold_a_fund(tmp_path):
     pos = e.broker("NSE").positions()
     assert set(pos) == {"NIFTYBEES.NS"} and out["targets"]["NIFTYBEES.NS"] == pytest.approx(0.95)
     assert e.broker("NSE").cash() < 0.35 * 10000
+
+
+def test_fake_crashes_are_repaired_and_real_ones_kept():
+    from fundforge.data.prices import repair_jumps
+    base = _bars(list(np.linspace(100, 120, 30)), "2026-12-18")
+    glitch = base.copy()
+    glitch.iloc[10:14, :4] /= 10                              # a missed 1:10 split for four days
+    assert np.allclose(repair_jumps(glitch)["close"], base["close"])
+    missed = base.copy()
+    missed.iloc[15:, :4] /= 5                                 # a 1:5 split never applied to the past
+    r = repair_jumps(missed)["close"]
+    assert r.pct_change().abs().max() < 0.02
+    crash = base.copy()
+    crash.iloc[15:, :4] *= 0.41                               # a real -59% day (not a split, no way back)
+    assert repair_jumps(crash)["close"].equals(crash["close"])
+    assert repair_jumps(base) is base
+
+
+def test_fund_lab_rules_use_only_the_past_and_pay_costs():
+    from fundforge.backtest.fund_lab import simulate, weights
+    idx = pd.bdate_range("2018-01-01", periods=900)
+    up, down = 100 * 1.0005 ** np.arange(900), 100 * 0.9995 ** np.arange(900)
+    px = pd.DataFrame({"IDX": down, "UP": up, "UP2": up * 1.0, "DN": down}, index=idx)
+    w = weights("best2", px, 0, None)
+    assert set(w) == {"UP", "UP2"}
+    assert weights("trend", px, 0, None).keys() == {"UP", "UP2"}
+    e, tr, fees = simulate(px, "best2", 10000, 0.0017, 16, True)
+    i, _, _ = simulate(px, "index", 10000, 0.0017, 16, True)
+    assert e.iloc[-1] > 10000 > i.iloc[-1] and tr <= 4        # the same two funds all along: almost no trading
+    changed = px.copy()
+    changed.iloc[700:] *= 3                                   # a different future changes nothing before it
+    e2, _, _ = simulate(changed, "best2", 10000, 0.0017, 16, True)
+    assert np.allclose(e.loc[:idx[699]], e2.loc[:idx[699]])

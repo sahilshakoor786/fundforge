@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 log = logging.getLogger(__name__)
+logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # one line per dead company buried real errors
 COLS = ["open", "high", "low", "close", "volume"]
 
 
@@ -41,6 +42,53 @@ def to_panel(hist: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     out = {}
     for c in COLS:
         out[c] = pd.DataFrame({t: df[c] for t, df in hist.items() if c in df}).sort_index()
+    return out
+
+
+_SPLITS = (2, 3, 4, 5, 6, 8, 10, 15, 20, 25, 50, 100)
+
+
+def repair_jumps(df: pd.DataFrame, back_within: int = 40) -> pd.DataFrame:
+    """Free data sometimes misses a split, for a few days or for good, which looks like a 50-90% crash
+    or a 10x gain that never happened. A jump is treated as fake only if it is very large AND a clean
+    split ratio (1/2, 1/5, 1/10...) or it jumps straight back; real crashes are neither."""
+    c = df["close"].to_numpy(float).copy()
+    if len(c) < 3:
+        return df
+    with np.errstate(divide="ignore", invalid="ignore"):
+        step = c[1:] / c[:-1]
+    if not ((step <= 0.42) | (step >= 2.4)).any():           # nothing suspicious (almost always)
+        return df
+    fix = np.ones(len(c))
+    i = 1
+    while i < len(c):
+        r = c[i] / c[i - 1] if c[i - 1] > 0 else 1.0
+        if 0.42 < r < 2.4 or not np.isfinite(r) or r <= 0:
+            i += 1
+            continue
+        end = next((j for j in range(i + 1, min(len(c), i + back_within))
+                    if c[j - 1] > 0 and 0.75 < (c[j] / c[j - 1]) * r < 1.33), None)
+        k = r if r > 1 else 1 / r
+        clean = min(_SPLITS, key=lambda x: abs(k / x - 1))
+        is_split = abs(k / clean - 1) < 0.06 and clean > 2
+        if end is not None:                                  # jumped away and straight back: rescale those days
+            f = 1 / (clean if r > 1 else 1 / clean) if is_split or clean == 2 else c[i - 1] / c[i]
+            fix[i:end] *= f
+            c[i:end] *= f
+            i = end + 1
+        elif is_split:                                       # split never applied to the past: apply it
+            f = float(clean if r > 1 else 1 / clean)
+            fix[:i] *= f
+            c[:i] *= f
+            i += 1
+        else:
+            i += 1
+    if (fix == 1).all():
+        return df
+    out = df.copy()
+    for k in ("open", "high", "low", "close"):
+        out[k] = out[k] * fix
+    out["volume"] = out["volume"] / fix
     return out
 
 
@@ -134,6 +182,13 @@ class YFinanceProvider(PriceProvider):
         df = pd.concat([head, new])
         return df[~df.index.duplicated(keep="last")].sort_index(), ratio
 
+    def _known_missing(self, t: str) -> bool:
+        """Asked within the last 2 days and Yahoo had nothing (merged or delisted company)."""
+        try:
+            return _time.time() - self._cache_path(t).with_suffix(".none").stat().st_mtime < 2 * 86400
+        except OSError:
+            return False
+
     def _save(self, t: str, df: pd.DataFrame) -> None:
         p = self._cache_path(t)                             # two services share the cache: swap in one step
         tmp = p.with_suffix(f".{os.getpid()}.tmp")
@@ -157,7 +212,7 @@ class YFinanceProvider(PriceProvider):
                 if self._up_to_date(t, cached, end):
                     continue
                 need[t] = max(start, cached.index[-1].date() - timedelta(days=10))
-            else:
+            elif not self._known_missing(t):
                 need[t] = start
         todo = list(need)
         for i in range(0, len(todo), self.chunk):
@@ -172,6 +227,7 @@ class YFinanceProvider(PriceProvider):
             except Exception as e:  # network errors must never crash the bot
                 log.warning("yfinance download failed for %s...: %s", batch[:3], e)
                 continue
+            got = []
             for t in batch:
                 try:
                     df = raw[t] if isinstance(raw.columns, pd.MultiIndex) else raw
@@ -180,6 +236,7 @@ class YFinanceProvider(PriceProvider):
                     continue
                 if df.empty:
                     continue
+                got.append(t)
                 df.index = pd.to_datetime(df.index).tz_localize(None)
                 if t in out:
                     df, ratio = self._join(out[t], df)
@@ -189,10 +246,16 @@ class YFinanceProvider(PriceProvider):
                 out[t] = df
                 self._save(t, df)
                 self._set_filled_from(t, need[t])
+            if len(got) >= len(batch) / 2:                  # Yahoo is answering, so the silent ones don't exist
+                for t in batch:
+                    if t not in out:
+                        self._cache_path(t).with_suffix(".none").touch()
+            elif len(batch) > 3:
+                log.warning("Yahoo answered for only %d of %d tickers", len(got), len(batch))
             if i + self.chunk < len(todo):
                 _time.sleep(self.pause_s)
         lo = pd.Timestamp(start)
-        return {t: df[df.index >= lo] for t, df in out.items() if len(df)}
+        return {t: repair_jumps(df[df.index >= lo]) for t, df in out.items() if len(df)}
 
     def _full(self, t: str, start: date, end: date) -> pd.DataFrame | None:
         import yfinance as yf

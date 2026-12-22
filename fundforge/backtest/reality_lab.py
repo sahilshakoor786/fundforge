@@ -31,7 +31,7 @@ from ..pipeline import MarketState, make_provider
 from .engine import run_backtest
 from . import pattern_lab as pl
 
-VERSION = "reality-lab v1"
+VERSION = "reality-lab v2"
 INDEX_FUND = {"NSE": "NIFTYBEES.NS", "US": "SPY", "HK": "2800.HK"}
 MOMENTUM_FUNDS = ["MOMOMENTUM.NS", "MOM30IETF.NS", "HDFCMOMENT.NS", "MOMENTUM30.NS"]
 SLIP_BPS = 5
