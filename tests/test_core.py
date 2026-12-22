@@ -1320,3 +1320,13 @@ def test_tomorrow_in_india_idle_cash_is_used_once_and_nothing_is_sold(tmp_path):
     assert "sweep:NSE" in names and "rebalance:NSE" not in names and "sweep:HK" not in names and "sweep:US" not in names
     names = {j for j, _ in e2.due_jobs(datetime(2027, 1, 6, 4, 21, tzinfo=timezone.utc))}
     assert "rebalance:NSE" in names
+
+
+def test_a_download_with_missing_days_never_deletes_newer_prices():
+    from fundforge.data.prices import YFinanceProvider as Y
+    old = _bars([100, 101, 102, 103, 104, 105], "2026-12-22")
+    new = _bars([49.0, 50.0, 50.5], "2026-12-17")                          # longer history asked, but it stops on the 17th
+    new.index = [old.index[0] - pd.Timedelta(days=1), old.index[0], old.index[1]]
+    j, ratio = Y._join(old, new)
+    assert abs(ratio - 0.5) < 1e-9 and list(j.index) == [new.index[0], *old.index[:-1]]     # today's half-day bar is not kept
+    assert abs(j["close"].iloc[-1] - 52.0) < 1e-9

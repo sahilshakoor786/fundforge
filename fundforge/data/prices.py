@@ -176,7 +176,9 @@ class YFinanceProvider(PriceProvider):
         both = new.index.intersection(old.index[:-1])       # the last cached bar may be a half-day price
         if len(both) and float(old.at[both[0], "close"]) > 0:
             ratio = float(new.at[both[0], "close"]) / float(old.at[both[0], "close"])
-        head = old[old.index < new.index[0]].copy()
+        # everything the new download doesn't have: older history, and days Yahoo left out this time
+        # (22 Dec: a long download of the NIFTY fund came back without its last sessions)
+        head = old[(old.index < new.index[0]) | (~old.index.isin(new.index) & (old.index < old.index[-1]))].copy()
         if abs(ratio - 1) > 1e-4:
             head[["open", "high", "low", "close"]] *= ratio
         df = pd.concat([head, new])

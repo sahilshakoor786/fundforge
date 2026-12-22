@@ -138,6 +138,14 @@ fi
 if ! grep -q "loss-lab v1" reports/loss_lab.txt 2>/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG loss-lab > reports/loss_lab_log.txt 2>&1 &
 fi
+# One-off look at the funds' saved prices against a fresh download (22 Dec).
+if [ ! -f reports/diag_funds.txt ]; then
+  { for t in NIFTYBEES.NS JUNIORBEES.NS GOLDBEES.NS; do f=$(find . -name "$t.csv" -not -path "./.venv/*" | head -1); echo "== $f"; ls -la "$f"; tail -7 "$f"; done
+    sudo -u fundforge timeout 90 $PY -c "import yfinance as y
+for t in ['NIFTYBEES.NS','JUNIORBEES.NS','GOLDBEES.NS']:
+    print(t); print(y.download(t, period='12d', auto_adjust=True, progress=False)['Close'].tail(8)); print(y.download(t, period='1d', interval='1m', auto_adjust=True, progress=False)['Close'].tail(2))"
+  } > reports/diag_funds.txt 2>&1
+fi
 # Where the money went so far (uses saved orders only, no orders placed).
 sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG why > reports/why.txt 2>&1
 # Preview: what each market would buy now with the live settings (after every update, no orders).

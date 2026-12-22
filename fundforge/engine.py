@@ -581,6 +581,15 @@ class Engine:
             out.append(o)
         return out
 
+    @staticmethod
+    def fresh(state: MarketState, t: str, live: float) -> bool:
+        """A live price is believed only if the fund has real closes in the last 3 sessions and is within 6% of them."""
+        c = state.panel["close"].get(t)
+        if c is None or len(c) < 5:
+            return False
+        recent = c.iloc[-3:].dropna()
+        return len(recent) > 0 and abs(live / float(recent.iloc[-1]) - 1) < 0.06
+
     def job_sweep(self, m: str) -> list:
         """Put idle cash into the market's own funds. Buying costs about 0.2% and no sale fee, so money that would
         wait for the next yearly rebalance (or was just added) starts working. Never sells anything."""
@@ -595,7 +604,12 @@ class Engine:
         held = b.positions()
         state = self._state(m)
         last = state.panel["close"].iloc[-1].dropna().to_dict()
-        prices = {**last, **{t: p for t, p in self.pipe.provider.latest_prices(sorted(set(funds) | set(held))).items() if p and p > 0}}
+        live = {t: p for t, p in self.pipe.provider.latest_prices(sorted(set(funds) | set(held))).items() if p and p > 0}
+        prices = {**last, **live}
+        funds = {t: w for t, w in funds.items() if t in live and self.fresh(state, t, live[t])}
+        if not funds:
+            log.info("%s: no trustworthy live price for its funds, idle cash waits", m)
+            return []
         equity, cash = b.equity(prices), b.cash()
         cap = float(market_param(self.cfg, m, "max_position_pct", "risk", 0.15))
         frac, lots = bool(mc.get("allow_fractional", False)), lots_for(self.cfg, m)
