@@ -154,6 +154,10 @@ fi
 if ! grep -q "DECISION NSE" reports/world_lab.txt 2>/dev/null && ! pgrep -f "fundforge.*[w]orld-lab" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG world-lab > reports/world_lab_log.txt 2>&1 &
 fi
+# Why lab: eight questions on why traders lose, on real prices (once).
+if ! grep -q "why-lab v1" reports/why_lab.txt 2>/dev/null && ! pgrep -f "fundforge.*[w]hy-lab" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG why-lab > reports/why_lab_log.txt 2>&1 &
+fi
 # IPO lab: worth of a small-investor IPO application (reads public pages slowly, once).
 if ! grep -q "ipo-lab v4" reports/ipo_lab.txt 2>/dev/null; then
   pkill -f "fundforge.*[i]po-lab"; sleep 1               # an older version may still be asking the site: stop it

@@ -1677,3 +1677,17 @@ def test_fast_pot_trades_every_minute_and_counts():
         step(p, FAST["against the last minute"], {"SPY": x}, {"SPY": path[i]}, 570 + i, "t", 1)
     assert p.s["n"] >= 25 and p.s["n"] == sum(t["side"] == "SELL" for t in p.s["trades"]) and p.s["fees"] == pytest.approx(0.02 * p.s["n"])
     assert Pot("US", st, "US fast").s["n"] == p.s["n"] and list(st) == ["US fast"]
+
+
+def test_why_lab_finds_a_planted_gap_pattern_and_nothing_in_noise():
+    from fundforge.backtest.why_lab import cost, exits, gaps, holding
+    rng = np.random.default_rng(1); T, N = 1500, 60
+    nt = np.where(rng.random((T, N)) < .02, rng.normal(0, .05, (T, N)), rng.normal(.0005, .008, (T, N))); dy = rng.normal(0, .015, (T, N))
+    dy = np.where(nt < -.05, dy + .02, dy)                                        # a fall of 5% at the open comes back 2% by the close
+    c = 100 * np.cumprod((1 + nt) * (1 + dy), 0); o = np.vstack([np.full((1, N), 100.), c[:-1]]) * (1 + nt); el = np.ones((T, N), bool)
+    L = []; gaps(o, c, el, "NSE", L, None); row = lambda s: next(x for x in L if s in x)
+    assert float(row("5% or more down").split("%")[1].split()[-1]) > 1.2 and float(row("biggest falls, 5%+").split()[-2]) > 3
+    assert float(row("buy yesterday's 3 worst").split()[-2]) < 0                  # nothing there, so costs lose money
+    L = []; holding(o, c, el, "US", L); assert abs(float(next(x for x in L if x.strip().startswith("1 week")).split("%")[1])) < .3
+    L = []; exits(o, np.maximum(o, c) * 1.002, np.minimum(o, c) * .998, c, el, "US", L); assert "stop at -2%" in "".join(L) and "failed" not in "".join(L)
+    assert cost("NSE", False, 3333) > cost("NSE", False, 33333) > cost("NSE", True, 33333) > cost("US", True, 100) > 0
