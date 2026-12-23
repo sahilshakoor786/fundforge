@@ -11,5 +11,5 @@ rm -f /tmp/ff_acct
 mkdir -p /etc/fundforge
 ( umask 077; printf 'ALPACA_KEY_ID=%s\nALPACA_SECRET_KEY=%s\n' "$K" "$S" > /etc/fundforge/alpaca.env )
 chown root:fundforge /etc/fundforge/alpaca.env; chmod 640 /etc/fundforge/alpaca.env
-echo "Connected. The bot now trades your practice account by itself."
+echo "Connected. The bot now buys in your practice account by itself."
 sudo -u fundforge /usr/local/bin/fundforge-foreign

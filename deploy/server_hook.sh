@@ -19,6 +19,8 @@ cat > /etc/cron.d/fundforge <<'CRON'
 35 10 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk > reports/ipo_desk_log.txt 2>&1
 12 14-20 * * 1-5 fundforge /usr/local/bin/fundforge-foreign >/dev/null 2>&1
 CRON
+# Real money switched on: new code comes in only when Sahil types fundforge-update himself.
+[ -f /etc/fundforge/updates.off ] && sed -i '/fundforge-update/d' /etc/cron.d/fundforge
 PY=.venv/bin/python
 CFG=config/paper_3day.yaml
 # (Re)run the real-data backtest if it has no results yet, or lacks a market now switched on.
@@ -153,6 +155,7 @@ sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG why > reports/why.txt 2>&1
 # US pot at Alpaca (practice): the command for the keys, and the hourly run.
 install -m 755 deploy/fundforge-keys /usr/local/bin/fundforge-keys
 install -m 755 deploy/fundforge-foreign /usr/local/bin/fundforge-foreign
+install -m 755 deploy/fundforge-real /usr/local/bin/fundforge-real
 sudo -u fundforge timeout 120 /usr/local/bin/fundforge-foreign >/dev/null 2>&1
 # How far each pot is behind the index and why: idle money, costs, picks (reads saved numbers only).
 sudo -u fundforge timeout 120 $PY -m fundforge -c $CFG mistakes > reports/mistakes.txt 2>&1

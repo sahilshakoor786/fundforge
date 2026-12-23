@@ -1476,32 +1476,54 @@ def test_automatic_plan_split_buys_whole_units_of_every_fund():
     assert min(sip_split(1300, live)[0].values()) == 0                 # too small: no Next 50 unit
 
 
-def test_us_pot_trades_alone_and_never_spends_more_than_the_small_pot():
-    from fundforge.execution.base import OrderResult
-    from fundforge.foreign import order_size, run
+class _Alpaca:
+    """A pretend Alpaca: keeps its own order list, like the real one."""
+    def __init__(s, cash=100_000.0, px=728.0, status="filled"):
+        s.c, s.px, s.st, s.o, s.day, s.up = cash, px, status, [], "2026-12-24", True
+    def account(s): return {"status": "ACTIVE", "cash": str(s.c), "non_marginable_buying_power": str(s.c)}
+    def clock(s): return {"timestamp": f"{s.day}T10:12:00.123456789-05:00", "is_open": s.up}
+    def orders(s): return [dict(x) for x in s.o]
+    def price(s): return {"p": s.px, "t": f"{s.day}T15:11:58.1Z"}
+    def buy(s, dollars, cid):
+        assert cid not in [x["client_order_id"] for x in s.o]
+        ok = s.st == "filled"; q = dollars / s.px if ok else 0
+        s.c -= dollars if ok else 0
+        s.o.append({"client_order_id": cid, "status": s.st, "filled_qty": str(q), "filled_avg_price": str(s.px) if ok else None})
 
-    class Acct:                                                   # a practice account with $100,000 of pretend money
-        def __init__(s): s.c, s.p, s.px, s.sent = 100_000.0, {}, 728.0, []
-        def cash(s): return s.c
-        def positions(s): return dict(s.p)
-        def quotes(s, t): return {"SPY": s.px}
-        def place(s, t, side, q, px, cid):
-            if cid in s.sent: return OrderResult(False, "rejected", message="client_order_id must be unique")
-            s.sent.append(cid); s.c -= q * px; s.p[t] = s.p.get(t, 0) + q
-            return OrderResult(True, "submitted")
-    a = Acct(); nw = lambda *_: None
-    st, say = run(a, {}, 93.23, False, "2026-12-24", wait=nw)     # market closed: nothing
-    assert not a.sent and "pot $93.23" in say[-1]
-    st, say = run(a, st, 93.23, True, "2026-12-24", wait=nw)
-    assert len(a.sent) == 1 and 100_000 - a.c <= 93.23 and a.p["SPY"] * 728 > 91 and "BOUGHT" in say[0]
-    st, say = run(a, st, 93.23, True, "2026-12-24", wait=nw)      # same day again, and the next days: no money left, no order
-    st, say = run(a, st, 93.23, True, "2026-12-28", wait=nw)
-    assert len(a.sent) == 1
-    a.px = 800.0
-    st, say = run(a, st, 93.23, True, "2026-12-29", wait=nw)
-    assert abs(st["value"] - (93.23 + a.p["SPY"] * 72)) < 0.01 and len(a.sent) == 1
-    assert order_size(4.0, 728) == 0
-    b = Acct(); b.p = {"TSLA": 3}
-    assert "PROBLEM" in run(b, {}, 93.23, True, "2026-12-24", wait=nw)[1][0] and not b.sent
-    import fundforge.foreign as F, inspect
-    assert "https://api.alpaca.markets" not in inspect.getsource(F) and "live=True" not in inspect.getsource(F)
+
+def test_us_pot_practice_buys_alone_and_counts_clean_days(tmp_path):
+    from fundforge.us_pot import main
+    a, kw = _Alpaca(), dict(home=tmp_path, out=tmp_path / "f.txt", wait=lambda *_: None)
+    a.up = False; main("practice", api=a, **kw); assert not a.o                       # market closed
+    a.up = True
+    for d in ("24", "24", "28", "29", "30", "31"):                                    # twice on the first day
+        a.day = "2026-12-" + d; main("practice", api=a, **kw)
+    assert len(a.o) == 1 and 92 < 100_000 - a.c <= 93.23
+    assert "clean practice days: 5 of 5" in (tmp_path / "f.txt").read_text()
+
+
+def test_us_pot_real_money_stays_inside_the_limit_and_switches_itself_off(tmp_path):
+    from fundforge.us_pot import Api, main
+    kw = dict(home=tmp_path, wait=lambda *_: None)
+    (tmp_path / "limit").write_text("100")
+    a = _Alpaca(cash=60.0)                                                            # less cash than the limit: only cash is used
+    main("real", api=a, **kw); assert len(a.o) == 1 and 0 < a.c < 1
+    a.c, a.day = 500.0, "2026-12-28"                                                  # he adds money: still never above the limit
+    main("real", api=a, **kw); a.day = "2026-12-29"; main("real", api=a, **kw)
+    spent = sum(float(x["filled_qty"]) * float(x["filled_avg_price"]) for x in a.o)
+    assert len(a.o) == 2 and 98 < spent <= 100
+    (tmp_path / "us_pot.json").unlink(); a.day = "2026-12-30"; main("real", api=a, **kw); assert len(a.o) == 2      # lost file: no double buy
+    b = _Alpaca(cash=90.0, status="rejected"); main("real", api=b, **kw)
+    assert (tmp_path / "OFF").exists() and len(b.o) == 1
+    b.st, b.day = "filled", "2026-12-31"; main("real", api=b, **kw); assert len(b.o) == 1                             # stays off
+    for mode, key in (("real", "PK123"), ("practice", "AK123")):
+        try: Api(mode, key, "x"); assert False
+        except RuntimeError: pass
+
+
+def test_us_pot_no_order_on_an_old_price_or_a_blocked_account(tmp_path):
+    from fundforge.us_pot import look
+    a = _Alpaca(); a.price = lambda: {"p": 728.0, "t": "2026-12-24T13:00:00Z"}
+    say, bad, _ = look(a, 93.23, "practice", lambda *_: None); assert not a.o and "old" in say[0]
+    b = _Alpaca(); b.account = lambda: {"status": "ACTIVE", "cash": "100", "trading_blocked": True}
+    assert look(b, 93.23, "practice", lambda *_: None)[1] and not b.o

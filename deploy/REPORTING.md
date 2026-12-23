@@ -102,6 +102,16 @@ the P&L table first.
 ## 23 Dec, 21:45: he can start with only Rs 10,000
 - Hong Kong is out at that size (one block of the index fund ~Rs 97,000). US first. Sending Rs 10,000 abroad costs ~Rs 700-1,350
   (7-13%), Rs 1 lakh ~Rs 1,300-2,600 (1.3-2.6%). India-listed foreign ETFs trade 11-99% above their value (2 Dec): do not use.
-- fundforge/foreign.py: US pot at Alpaca, practice account only, run by the bot alone (cron hourly in the US session), acts as if it had
+- fundforge/us_pot.py (was foreign.py): US pot at Alpaca, practice account only, run by the bot alone (cron hourly in the US session), acts as if it had
   Rs 10,000 minus bank charges (~$93). He types the practice keys himself on the server: `fundforge-keys`. Result: reports/foreign.txt.
 - Real switch for Alpaca is a later, separate step (needs Alpaca's yes to a resident of India, and his own hand).
+
+## 23 Dec, 22:03: "let it trade with real money, I don't care about the risks"
+- Real-money switch for the US pot is built: he types `fundforge-real on` on the server (real keys, dollar limit twice, REAL MONEY).
+  `fundforge-real off` stops it, `fundforge-real status` shows the last lines. Claude never types these for him.
+- It needs 5 clean practice days first (was 60; same file runs practice and real). Buys SPY only, never sells, never above the limit,
+  one order a day, switches itself OFF on any problem. Runs a fixed copy in /opt/fundforge-real as user ffreal.
+- When it is on, automatic code updates on the server stop (/etc/fundforge/updates.off): he types `fundforge-update` himself.
+- Never put real amounts in reports/ (public page). The main engine's own 60-day lock is unchanged.
+- Interactive Brokers (Hong Kong and others): whole shares only by API (error 10243), so not before about Rs 1 lakh. Not built.
+- India: exchange rule on bots written by someone else. Not to be worked around.

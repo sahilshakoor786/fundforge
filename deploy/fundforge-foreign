@@ -1,5 +1,3 @@
 #!/bin/bash
-# One look at the US pot (cron runs this every hour of the US session).
-cd /opt/fundforge/app || exit 1
-[ -r /etc/fundforge/alpaca.env ] && { set -a; . /etc/fundforge/alpaca.env; set +a; }
-exec .venv/bin/python -m fundforge -c config/paper_3day.yaml foreign
+# One look at the practice US pot (cron runs this every hour of the US session).
+cd /opt/fundforge/app && exec python3 fundforge/us_pot.py practice
