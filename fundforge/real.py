@@ -109,6 +109,18 @@ def transfer_needed(slips: list[Slip], at_broker: float = 0.0, broker: str | Non
     return int(max(0, math.ceil(need / 50) * 50))
 
 
+def sip_split(amount: float, live: dict[str, float]) -> tuple[dict[str, int], float]:
+    """What a broker's automatic monthly plan (amount split equally, whole units, rounded down) buys, and the rest."""
+    part = amount / len(live)
+    units = {t: int(part // px) for t, px in live.items()}
+    return units, amount - sum(units[t] * live[t] for t in live)
+
+
+def sip_least(live: dict[str, float], spare: float = 1.05) -> int:
+    """Smallest equal-split amount that buys at least one unit of every fund, rounded up to Rs 100."""
+    return int(math.ceil(max(live.values()) * len(live) * spare / 100) * 100)
+
+
 def yearly_cost(broker: str, budget: float, buys: int = 3, later_buys: int = 1, sells: int = 1) -> tuple[float, float]:
     """(first year, later years) charges for the fund plan at this broker, account fee free in year one."""
     per, dp, amc = BROKERS[broker]
@@ -173,6 +185,11 @@ def cmd_real_plan(cfg, args) -> None:
                          + (f"   PROBLEM: {'; '.join(bad)}" if bad else ""))
                 have += s.money if s.side == "BUY" else 0
             L.append("")
+        L.append("AUTOMATIC: the broker's own monthly plan (Zerodha Kite: Orders > SIP), split equally, paid by UPI autopay")
+        for amt in sorted({max(sip_least(live), 2500), 5000, 7500, 10000}):
+            u, rest = sip_split(amt, live)
+            L.append(f"   Rs {amt:>6,}: " + ", ".join(f"{n} {t[:-3]}" for t, n in u.items()) + f", Rs {rest:,.0f} left in the account")
+        L.append("")
     L += [f"CHARGES for this plan on Rs {budget:,.0f} (3 buys, then about 1 sale and 1 buy a year)",
           f"   {'broker':<10} {'first year':>11} {'later years':>12} {'if you own a 2nd demat account':>32}"]
     for b in BROKERS:

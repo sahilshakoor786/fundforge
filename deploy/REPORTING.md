@@ -80,3 +80,10 @@ the P&L table first.
 - 21-23 Dec: Rs 4,891 behind the index in total = idle money 4,563 (93%), costs 387, picks +59 (nothing).
 - News trader from 24 Dec: records only (its rule failed on 418,062 headlines); its idle money waits in the index fund.
   It sold its 4 US shares by the 3-day rule on Wed 23 Dec near the US close. Say "index fund", not "news trades", in reports.
+
+## Automatic real buying (decided Wed 23 Dec evening)
+- He wants it fully automatic. Broker API orders need a registered fixed IP, and since NSE's 20 Nov 2026 notice that is only for
+  people who develop their own algo with programming knowledge; they sign to that. This code was written with an AI, so he must ask the
+  broker first and never sign something untrue. Until a clear yes: no API orders.
+- Route open to everyone: Zerodha Kite stock SIP, amount split equally over the same 3 funds, monthly, UPI autopay. No API needed.
+- Claude never places, approves or sets up a real order or payment, and never holds his keys.

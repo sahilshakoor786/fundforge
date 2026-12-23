@@ -1453,3 +1453,13 @@ def test_side_test_survives_a_share_split():
     h = pd.DataFrame({"A": [2830.0, 2736.75, 2800.0], "B": [100.0, 100.0, 110.0]}, index=idx)     # history already divided by 20
     rec = {"since": "2026-12-22", "month": "2026-12", "entry": {"A": 54735.0, "B": 100.0}}
     assert abs(Engine._shadow_ret(rec, h.iloc[-1], h) - ((2800 / 2736.75 - 1) + 0.10) / 2) < 1e-9
+
+
+def test_automatic_plan_split_buys_whole_units_of_every_fund():
+    from fundforge.real import sip_least, sip_split
+    live = {"NIFTYBEES.NS": 290.4, "JUNIORBEES.NS": 776.0, "GOLDBEES.NS": 101.2}
+    u, rest = sip_split(2500, live)
+    assert u == {"NIFTYBEES.NS": 2, "JUNIORBEES.NS": 1, "GOLDBEES.NS": 8} and abs(rest - (2500 - 580.8 - 776 - 809.6)) < 1e-6
+    least = sip_least(live)
+    assert least <= 2500 and all(n >= 1 for n in sip_split(least, live)[0].values())
+    assert min(sip_split(1300, live)[0].values()) == 0                 # too small: no Next 50 unit
