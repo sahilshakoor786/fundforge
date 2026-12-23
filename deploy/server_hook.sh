@@ -158,6 +158,9 @@ fi
 if ! grep -q "why-lab v1" reports/why_lab.txt 2>/dev/null && ! pgrep -f "fundforge.*[w]hy-lab" >/dev/null; then
   sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG why-lab > reports/why_lab_log.txt 2>&1 &
 fi
+if ! grep -q "why-check v1" reports/why_check.txt 2>/dev/null && ! pgrep -f "fundforge.*[w]hy-" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG why-check > reports/why_check_log.txt 2>&1 &
+fi
 # IPO lab: worth of a small-investor IPO application (reads public pages slowly, once).
 if ! grep -q "ipo-lab v4" reports/ipo_lab.txt 2>/dev/null; then
   pkill -f "fundforge.*[i]po-lab"; sleep 1               # an older version may still be asking the site: stop it

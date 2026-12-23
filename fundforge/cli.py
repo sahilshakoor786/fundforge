@@ -208,6 +208,8 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/world_lab.txt")
     p = sub.add_parser("why-lab", help="why do traders and bots lose? eight questions put to real prices")
     p.add_argument("--out", default="reports/why_lab.txt")
+    p = sub.add_parser("why-check", help="second look at the best leads of why-lab")
+    p.add_argument("--out", default="reports/why_check.txt")
     p = sub.add_parser("ipo-lab", help="what is one small-investor IPO application worth, by rule?")
     p.add_argument("--out", default="reports/ipo_lab.txt"); p.add_argument("--since", type=int, default=2021)
     p = sub.add_parser("ipo-desk", help="paper: apply to today's closing IPOs when the tested rule says so")
@@ -285,6 +287,9 @@ def main(argv=None) -> None:
     if args.cmd == "why-lab":
         from .backtest.why_lab import cmd_why_lab
         return cmd_why_lab(cfg, args)
+    if args.cmd == "why-check":
+        from .backtest.why_check import cmd_why_check
+        return cmd_why_check(cfg, args)
     if args.cmd == "ipo-lab":
         from .backtest.ipo_lab import cmd_ipo_lab
         return cmd_ipo_lab(cfg, args)
