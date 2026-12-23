@@ -87,3 +87,14 @@ the P&L table first.
   broker first and never sign something untrue. Until a clear yes: no API orders.
 - Route open to everyone: Zerodha Kite stock SIP, amount split equally over the same 3 funds, monthly, UPI autopay. No API needed.
 - Claude never places, approves or sets up a real order or payment, and never holds his keys.
+
+## 23 Dec, late evening: India dropped, foreign markets only (US, Hong Kong, others)
+- India pretend pot frozen from 24 Dec: keeps its shares, no new orders (a fraud alarm may still sell). News pot India off.
+  The IPO desk keeps recording on paper (only rule that passed its test); real IPOs would need an Indian account.
+- Platform research (17 web look-ups): Interactive Brokers is the only broker found that takes people living in India directly, trades
+  US + Hong Kong + Japan + Singapore + Europe, and lets an individual's program send orders. Weekly manual login with 2FA; no headless
+  login supported. HK minimum HK$18 an order; US about $1 (1% on tiny fractional orders). Cash account only, no margin.
+  Alpaca: US only for individuals (its Hong Kong/Europe shares are for partner firms); accepts India per brokerchooser, not confirmed
+  by Alpaca. Zerodha/INDmoney/Vested/Groww US investing: no way found for an individual's bot. moomoo/Tiger/Longbridge/Saxo: found no
+  proof that they accept residents of India.
+- Forex and margin are not allowed under RBI's LRS. Claude places no real orders; the bot may, once he connects and switches it on.

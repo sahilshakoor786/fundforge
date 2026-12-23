@@ -29,8 +29,10 @@ markets:
     # -22% vs -36%, ~2 trades a year. MON100 left out: it trades ~14% above its real value.
     # The stocks bought on 22 Dec stay until 6 Jan. (Correction: waiting does not save fees, the four sales cost
     # the same ~Rs 93 on any day; it only avoids one more hasty change.) Idle cash goes into the funds before that.
+    # 23 Dec evening: Sahil drops India for foreign markets. The India pot is frozen: it keeps what it holds and
+    # places no new orders (no switch on 6 January, no idle-cash buying).
     force_rebalance_id: funds-1
-    force_rebalance_from: '2027-01-06'
+    force_rebalance_from: '2099-01-01'
     until_then: momentum stocks
     strategy:
       pattern: funds
@@ -47,7 +49,7 @@ markets:
     flat_fee_per_sell: 16
     fee_rules_from: '2026-12-23'  # from here: no flat fee when bought and sold on the same day
     min_hold_days: 8              # trading days before a share may be swapped (unless bad news)
-    sweep_min: 500                # idle cash above this goes into the funds (buying has no flat fee)
+    sweep_min: 100000000          # frozen, see above (was 500)
     rebalance_every_days: 250     # back to equal shares once a year, as tested
   US:
     enabled: true
@@ -219,6 +221,7 @@ events:
     max_positions: 2
   markets:
     NSE:
+      enabled: false            # India dropped on 23 Dec
       capital: 10000
       park: NIFTYBEES.NS
       use_news_model: true

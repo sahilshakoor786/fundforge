@@ -330,6 +330,7 @@ def test_event_trader_records_news_and_trades_only_with_a_passed_model(tmp_path,
         "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
         "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
         "events": {"db_path": str(tmp_path / "ev.db"), "unproven_until": "2999-01-01"}})
+    cfg.set("events.markets.NSE.enabled", True)
     tr = EventTrader(cfg)
     now = datetime.now(timezone.utc)
     heads = [{"ts": now, "title": "Titagarh Rail bags Rs 1,800 crore order from Indian Railways", "url": "u1",
@@ -401,6 +402,7 @@ def test_panic_dip_buyer_buys_a_crash_but_not_a_fraud(tmp_path, monkeypatch):
         "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
         "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
         "events": {"db_path": str(tmp_path / "ev.db")}})
+    cfg.set("events.markets.NSE.enabled", True)
     tr = EventTrader(cfg)
     idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=30)
     flat = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 5e6}, index=idx)
@@ -451,6 +453,7 @@ def test_unproven_model_only_acts_on_real_news_about_the_company(tmp_path):
         "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
         "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
         "events": {"db_path": str(tmp_path / "ev.db"), "unproven_until": "2999-01-01"}})
+    cfg.set("events.markets.NSE.enabled", True)
     tr = EventTrader(cfg)
     tr._model = {"pass": False}
     ok = lambda m, t, kind, d, h: tr.unproven_ok(m, {"ticker": t, "kind": kind, "direction": d, "headline": h})[0]
@@ -471,6 +474,7 @@ def test_unproven_model_only_acts_on_real_news_about_the_company(tmp_path):
     tr._model = {"pass": True}
     assert ok("US", "TSLA", "news", 0, "anything")              # a model that passed is trusted as is
     cfg.set("events.unproven_until", "2000-01-01")                 # the date has passed: record only
+    cfg.set("events.markets.NSE.enabled", True)
     tr2 = EventTrader(cfg); tr2._model = {"pass": False}
     r = tr2.unproven_ok("US", {"ticker": "LLY", "kind": "approval", "direction": 1, "headline": "Eli Lilly wins FDA approval for new drug"})
     assert not r[0] and "recording only" in r[1]
@@ -596,6 +600,7 @@ def test_news_trader_locks_a_stock_after_two_losses(tmp_path, monkeypatch):
         "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
         "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
         "events": {"db_path": str(tmp_path / "ev.db")}})
+    cfg.set("events.markets.NSE.enabled", True)
     tr = EventTrader(cfg)
     tr.store.kv_set("losses:US:TSLA", [_d.today().isoformat(), _d.today().isoformat()])
     monkeypatch.setattr(tr, "_price", lambda t: 100.0)
@@ -1416,6 +1421,7 @@ def test_idle_news_money_waits_in_the_index_fund_and_pays_for_trades(tmp_path, m
     from fundforge.data import lots as L
     monkeypatch.setitem(L._MEM, str(cfg.resolve(cfg.get("data.cache_dir")).parent), {"3115.HK": 100})
     monkeypatch.setattr("fundforge.events.live.lots_for", lambda c, m: L.Lots(1, {"3115.HK": 100}))
+    cfg.set("events.markets.NSE.enabled", True)
     tr = EventTrader(cfg)
     px = {"NIFTYBEES.NS": 290.0, "SPY": 728.0, "3115.HK": 82.0, "TCS.NS": 100.0}
     monkeypatch.setattr(tr, "_price", lambda t: px[t])
@@ -1434,6 +1440,7 @@ def test_idle_news_money_waits_in_the_index_fund_and_pays_for_trades(tmp_path, m
     assert "NIFTYBEES.NS" not in tr._kv("held:NSE")                     # the fund is never sold by the 3-day rule
     # off before its start date
     cfg.set("events.park_from", "2999-01-01"); cfg.set("events.db_path", str(tmp_path / "ev2.db"))
+    cfg.set("events.markets.NSE.enabled", True)
     t2 = EventTrader(cfg); monkeypatch.setattr(t2, "_price", lambda t: px[t]); t2.park("NSE")
     assert not t2.brokers["NSE"].positions()
 
