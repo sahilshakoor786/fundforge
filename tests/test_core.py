@@ -1312,6 +1312,7 @@ def test_tomorrow_in_india_idle_cash_is_used_once_and_nothing_is_sold(tmp_path):
     from fundforge.engine import Engine
     cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}, "db_path": str(tmp_path / "s.db")})
     cfg.set("markets.NSE.universe", "nse_large")
+    cfg.set("markets.NSE.sweep_min", 500)                       # the rule itself; the live India pot is frozen
     e = Engine(cfg)
     b = e.broker("NSE")
     px = {"NIFTYBEES.NS": 290.45, "JUNIORBEES.NS": 777.08, "GOLDBEES.NS": 101.27, "TCS.NS": 500.0, "INFY.NS": 480.0}
