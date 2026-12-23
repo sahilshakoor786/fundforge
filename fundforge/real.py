@@ -174,11 +174,11 @@ def cmd_real_plan(cfg, args) -> None:
                 have += s.money if s.side == "BUY" else 0
             L.append("")
     L += [f"CHARGES for this plan on Rs {budget:,.0f} (3 buys, then about 1 sale and 1 buy a year)",
-          f"   {'broker':<10} {'first year':>11} {'later years':>12}"]
+          f"   {'broker':<10} {'first year':>11} {'later years':>12} {'if you own a 2nd demat account':>32}"]
     for b in BROKERS:
         a, z = yearly_cost(b, budget)
-        L.append(f"   {b:<10} Rs {a:>8,.0f} Rs {z:>9,.0f}")
-    L += ["   (Later years include the normal yearly account fee; small 'basic' demat accounts often pay none.)", "",
+        L.append(f"   {b:<10} Rs {a:>8,.0f} Rs {z - BROKERS[b][2]:>9,.0f} Rs {z:>29,.0f}")
+    L += ["   (With only one demat account and under Rs 4 lakh in it, it counts as a 'basic' account: no yearly fee.)", "",
           "HARD LIMITS: only the 3 funds; Rs 10,000 in total; Rs 4,000 an order; 3 orders a day; limit orders only; slips die after 30 minutes."]
     txt = "\n".join(L) + "\n"
     Path(args.out).write_text(txt)
