@@ -329,7 +329,7 @@ def test_event_trader_records_news_and_trades_only_with_a_passed_model(tmp_path,
     cfg = Config.load("config/paper_3day.yaml", overrides={
         "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
         "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
-        "events": {"db_path": str(tmp_path / "ev.db")}})
+        "events": {"db_path": str(tmp_path / "ev.db"), "unproven_until": "2999-01-01"}})
     tr = EventTrader(cfg)
     now = datetime.now(timezone.utc)
     heads = [{"ts": now, "title": "Titagarh Rail bags Rs 1,800 crore order from Indian Railways", "url": "u1",
@@ -450,7 +450,7 @@ def test_unproven_model_only_acts_on_real_news_about_the_company(tmp_path):
     cfg = Config.load("config/paper_3day.yaml", overrides={
         "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
         "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
-        "events": {"db_path": str(tmp_path / "ev.db")}})
+        "events": {"db_path": str(tmp_path / "ev.db"), "unproven_until": "2999-01-01"}})
     tr = EventTrader(cfg)
     tr._model = {"pass": False}
     ok = lambda m, t, kind, d, h: tr.unproven_ok(m, {"ticker": t, "kind": kind, "direction": d, "headline": h})[0]
@@ -462,10 +462,19 @@ def test_unproven_model_only_acts_on_real_news_about_the_company(tmp_path):
     # the company must be the subject, not a bank or shop mentioned in someone else's news
     assert not ok("US", "GS", "upgrade", 1, "Carnival stock price target raised to $40 by Goldman Sachs on strong results")
     assert not ok("US", "WMT", "partnership", 1, "SellCord Partners with Vibe.co to Bring Connected TV Advertising to Walmart Brands")
-    assert ok("US", "NVDA", "mgmt_return", 1, "NVIDIA Stock Price Rises 12.50% Since Jensen Huang's Return as CEO")
+    assert ok("US", "NVDA", "mgmt_return", 1, "NVIDIA founder Jensen Huang returns as CEO")
+    # a look back or a question is not fresh news (both were really bought on 21 Dec and lost money)
+    assert not ok("US", "NVDA", "mgmt_return", 1, "NVIDIA Stock Price Rises 12.50% Since Jensen Huang's Return as CEO, After the Initial 31.5% Rally")
+    assert not ok("US", "AVGO", "results_good", 1, "[unproven model +1.5%/3d] Is Broadcom (NASDAQ:AVGO) Backing Its 11% Dividend Increase With USD 106.5 Billion of Record Revenue?")
+    assert ok("US", "GE", "gov_contract", 1, "GE Aerospace (GE) Wins $9.54M U.S. Navy Engine Order - GuruFocus")
     assert ok("US", "AMD", "contract", 1, "Pentagon picks chip maker (NASDAQ: AMD) for new deal")
     tr._model = {"pass": True}
     assert ok("US", "TSLA", "news", 0, "anything")              # a model that passed is trusted as is
+    cfg.set("events.unproven_until", "2000-01-01")                 # the date has passed: record only
+    tr2 = EventTrader(cfg); tr2._model = {"pass": False}
+    r = tr2.unproven_ok("US", {"ticker": "LLY", "kind": "approval", "direction": 1, "headline": "Eli Lilly wins FDA approval for new drug"})
+    assert not r[0] and "recording only" in r[1]
+    assert tr2.unproven_ok("US", {"ticker": "XOM", "kind": "panic_dip", "direction": 1, "headline": "fell 18%"})[0]
 
 
 def test_small_account_skips_stocks_it_cannot_afford_and_takes_the_next_best():
@@ -1395,3 +1404,44 @@ def test_live_mode_always_goes_through_ask_first(tmp_path, monkeypatch):
     e.live_allowed = lambda: (True, "")                                # even if every lock were opened...
     b = e.broker("NSE")
     assert isinstance(b, AskFirst)                                     # ...an order is only a slip
+
+
+def test_idle_news_money_waits_in_the_index_fund_and_pays_for_trades(tmp_path, monkeypatch):
+    from datetime import time as dtime
+    from fundforge.events.live import EventTrader
+    cfg = Config.load("config/paper_3day.yaml", overrides={
+        "db_path": str(tmp_path / "m.db"), "report_path": str(tmp_path / "r" / "x.html"),
+        "data": {"cache_dir": str(tmp_path / "cache"), "provider": "synthetic"},
+        "events": {"db_path": str(tmp_path / "ev.db"), "park_from": "2000-01-01"}})
+    from fundforge.data import lots as L
+    monkeypatch.setitem(L._MEM, str(cfg.resolve(cfg.get("data.cache_dir")).parent), {"3115.HK": 100})
+    monkeypatch.setattr("fundforge.events.live.lots_for", lambda c, m: L.Lots(1, {"3115.HK": 100}))
+    tr = EventTrader(cfg)
+    px = {"NIFTYBEES.NS": 290.0, "SPY": 728.0, "3115.HK": 82.0, "TCS.NS": 100.0}
+    monkeypatch.setattr(tr, "_price", lambda t: px[t])
+    idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=30)
+    flat = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 5e6}, index=idx)
+    monkeypatch.setattr(tr.prov, "history", lambda ts, start, end=None: {t: flat for t in ts})
+    for m in ("NSE", "US", "HK"):
+        tr.park(m); tr.park(m)                                          # once a day only
+    b = tr.brokers
+    assert b["NSE"].positions() == {"NIFTYBEES.NS": 33.0} and 0 < b["NSE"].cash() < 600
+    assert b["HK"].positions() == {"3115.HK": 100.0} and b["HK"].cash() > 1700
+    assert abs(b["US"].positions()["SPY"] * 728 / 200 - 0.98) < 0.01 and b["US"].cash() > 0
+    tr.buy("NSE", {"ticker": "TCS.NS", "kind": "panic_dip", "headline": "fell 18% vs the index", "hold": 5})
+    pos = b["NSE"].positions()                                          # sold just enough of the fund for the trade
+    assert 23 <= pos["TCS.NS"] <= 25 and 25 <= pos["NIFTYBEES.NS"] < 33 and b["NSE"].cash() >= 0
+    assert "NIFTYBEES.NS" not in tr._kv("held:NSE")                     # the fund is never sold by the 3-day rule
+    # off before its start date
+    cfg.set("events.park_from", "2999-01-01"); cfg.set("events.db_path", str(tmp_path / "ev2.db"))
+    t2 = EventTrader(cfg); monkeypatch.setattr(t2, "_price", lambda t: px[t]); t2.park("NSE")
+    assert not t2.brokers["NSE"].positions()
+
+
+def test_gap_to_the_index_is_split_into_idle_money_costs_and_picks():
+    from fundforge.mistakes import split_gap
+    g = split_gap([(100.0, 100.0, 102.0), (100.0, 100.0, 104.04)], 100.0, 100.0, 0.0)     # all cash while the index rose 2% twice
+    assert abs(g["gap"] + 4.04) < 1e-9 and abs(g["idle"] + 4.0) < 1e-9 and abs(g["picks"]) < 0.05
+    g = split_gap([(103.0, 0.0, 102.0)], 100.0, 100.0, 0.5)                               # half the day in cash on average
+    assert abs(g["profit"] - 3) < 1e-9 and abs(g["gap"] - 1) < 1e-9 and abs(g["idle"] + 1.0) < 1e-9
+    assert abs(g["idle"] + g["costs"] + g["picks"] - g["gap"]) < 1e-9

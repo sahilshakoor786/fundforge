@@ -46,9 +46,11 @@ class EventTrader:
             if not mc.get("enabled", True):
                 continue
             self.markets[m] = Market.from_config(m, cfg.market(m))
+            bps = float(mc.get("cost_bps_per_side", 15))
             self.brokers[m] = PaperBroker(f"{m}_EV", self.store, float(mc.get("capital", 0)),
-                                          cost_bps_per_side=float(mc.get("cost_bps_per_side", 15)),
-                                          slippage_bps=float(mc.get("slippage_bps", 10)))
+                                          cost_bps_per_side=bps, slippage_bps=float(mc.get("slippage_bps", 10)),
+                                          terms={**cfg.market(m), "cost_bps_per_side": bps},     # flat and minimum fees too
+                                          today=lambda m=m: self.markets[m].now().date(), tz=self.markets[m].tz)
         self.reports = Path(cfg.resolve(cfg.get("report_path", "reports/x.html"))).parent / "daily"
         self.reports.mkdir(parents=True, exist_ok=True)
         self.data_dir = Path(cfg.resolve(cfg.get("data.cache_dir", "data/cache"))).parent
@@ -199,12 +201,27 @@ class EventTrader:
         tick = e["ticker"].split(".")[0].lower()
         return bool(re.search(rf"(\(|\$|nasdaq:\s*|nyse:\s*){re.escape(tick)}\b", text))
 
+    # A question or a look back is not news: the price moved long ago ("NVIDIA stock price rises 12.50% SINCE
+    # Huang's return, after the initial 31.5% rally" cost this pot $2.40 on 22 Dec 2026).
+    OLD_STORY = re.compile(r"^\W*(is|are|can|could|should|will|would|why|what|how|does|did|do|has|have|here'?s|if)\b|\?\s*(-|$)|"
+                           r"\bsince\b|\bafter the (initial|recent)\b|\b(stock|share)s? (price )?(rises?|falls?|jumps?|drops?|soars?|"
+                           r"surges?|slides?|gains?|is up|is down)\b", re.I)
+
+    def unproven_allowed(self, m: str) -> bool:
+        """May an unproven news rule spend (pretend) money today? Only until events.unproven_until."""
+        until = str(self.ec.get("unproven_until") or "9999-12-31")
+        return bool(self.ec.get("trade_without_model_pass", False)) and self.markets[m].now().date().isoformat() <= until
+
     def unproven_ok(self, m: str, e: dict) -> tuple[bool, str]:
         """With an unproven model, act only on a real positive business event about the company itself."""
         if (self._model or {}).get("pass"):
             return True, "ok"
         if e.get("kind") == "panic_dip":
             return True, "ok"
+        if not self.unproven_allowed(m):
+            return False, "the news rule failed its test on unseen years: recording only, no money"
+        if self.OLD_STORY.search(re.sub(r"^\[[^\]]*\]\s*", "", str(e.get("headline", "")))):
+            return False, "old story or a question, not fresh news"
         if not e.get("direction", 0) > 0 or e.get("kind") in (None, "news"):
             return False, "no clear good-news event (unproven model needs one)"
         if not self.about_company(m, e):
@@ -226,11 +243,11 @@ class EventTrader:
             pred = self.predict(m, e["ticker"], uniq)
             if pred is None:
                 return False, "news model has not passed its test yet (recording only)"
+            self.store.execute("UPDATE news_live SET pred1=?, pred3=? WHERE ticker=? AND title=?",
+                               (pred[0], pred[1], e["ticker"], e["headline"]))      # kept as its live record either way
             ok, why = self.unproven_ok(m, e)
             if not ok:
                 return False, why
-            self.store.execute("UPDATE news_live SET pred1=?, pred3=? WHERE ticker=? AND title=?",
-                               (pred[0], pred[1], e["ticker"], e["headline"]))
             need = float(mc.get("min_pred3", 0.01))
             tag = "model"
             if not (self._model or {}).get("pass"):
@@ -290,8 +307,9 @@ class EventTrader:
         pos = br.positions()
         if e["ticker"] in pos:
             return
-        if len(pos) >= int(mc.get("max_positions", 5)):
-            self._log_line(m, f"SKIP {e['ticker']}: already holding {len(pos)} (max)")
+        n_news = sum(1 for t in pos if t != mc.get("park"))
+        if n_news >= int(mc.get("max_positions", 5)):
+            self._log_line(m, f"SKIP {e['ticker']}: already holding {n_news} (max)")
             return
         # lock a stock that lost money twice in the last 30 days (idea from freqtrade's LowProfitPairs)
         recent = [d for d in self._kv(f"losses:{m}:{e['ticker']}", []) if d >= (date.today() - timedelta(days=30)).isoformat()]
@@ -316,7 +334,10 @@ class EventTrader:
                 self._log_line(m, f"SKIP {e['ticker']}: already up {up:.1%} today (move mostly priced in / circuit risk)")
                 return
         equity = br.cash() + sum(q * (self._price(t) or 0) for t, q in pos.items())
-        budget = min(br.cash() * 0.98, equity * float(mc.get("position_pct", 0.2)))
+        want = equity * float(mc.get("position_pct", 0.2))
+        if br.cash() * 0.98 < want:
+            self.unpark(m, want / 0.98 - br.cash(), e["ticker"])
+        budget = min(br.cash() * 0.98, want)
         qty = budget / px
         lot = lots_for(self.cfg, m)[e["ticker"]]
         qty = math.floor(qty * 1e4) / 1e4 if mc.get("fractional") else math.floor(qty / lot) * lot
@@ -335,6 +356,51 @@ class EventTrader:
                                  "headline": e["headline"][:200], "hold": int(e.get("hold") or 0)}
             self.store.kv_set(f"held:{m}", held)
         self._log_line(m, f"BUY {qty:g} {e['ticker']} @ {px:,.2f} [{r.status}] — {e['kind']}: {e['headline'][:120]}")
+
+    # ------------------------------------------------------------ idle money
+    def park(self, m: str) -> None:
+        """Once a day: money that no news trade needs goes into the index fund instead of lying idle."""
+        mc, mk = self._mc(m), self.markets[m]
+        fund, day = mc.get("park"), mk.now().date().isoformat()
+        if not fund or day < str(self.ec.get("park_from") or "9999") or self._kv(f"parked:{m}") == day:
+            return
+        br = self.brokers[m]
+        px = self._price(fund)
+        if not px:
+            return                                            # no live price: try again at the next look
+        self.store.kv_set(f"parked:{m}", day)
+        pos = br.positions()
+        equity = br.cash() + sum(q * (self._price(t) or 0) for t, q in pos.items())
+        idle = br.cash() - 0.02 * equity
+        lot = lots_for(self.cfg, m)[fund]
+        qty = idle / (px * 1.004)
+        qty = math.floor(qty * 1e4) / 1e4 if mc.get("fractional") else math.floor(qty / lot) * lot
+        if qty <= 0 or qty * px < 0.05 * equity:
+            return
+        cid = f"EV-{m}-{day}-{fund}-BUY"
+        if self.store.order_exists(cid):
+            return
+        r = br.place(fund, "BUY", qty, px, cid)
+        self.store.record_order(f"{m}_EV", fund, "BUY", qty, r.avg_price or px, r.status, "idle money into the index fund", "paper", cid)
+        self._log_line(m, f"BUY {qty:g} {fund} @ {px:,.2f} [{r.status}] - idle money into the index fund")
+
+    def unpark(self, m: str, need: float, why: str) -> None:
+        """Sell just enough of the fund to pay for a trade."""
+        mc, br = self._mc(m), self.brokers[m]
+        fund = mc.get("park")
+        have = br.positions().get(fund, 0.0) if fund else 0.0
+        px = self._price(fund) if have > 0 else None
+        if not px:
+            return
+        lot = lots_for(self.cfg, m)[fund]
+        q = need / (px * 0.996)
+        q = min(have, math.ceil(q * 1e4) / 1e4 if mc.get("fractional") else math.ceil(q / lot) * lot)
+        cid = f"EV-{m}-{self.markets[m].now().date()}-{fund}-SELL-{why}"
+        if q <= 0 or self.store.order_exists(cid):
+            return
+        r = br.place(fund, "SELL", q, px, cid)
+        self.store.record_order(f"{m}_EV", fund, "SELL", q, r.avg_price or px, r.status, f"to pay for {why}", "paper", cid)
+        self._log_line(m, f"SELL {q:g} {fund} @ {px:,.2f} [{r.status}] - to pay for {why}")
 
     def exits(self, m: str) -> None:
         mc = self._mc(m)
@@ -387,7 +453,8 @@ class EventTrader:
             cap = float((self.ec.get("markets") or {}).get(m, {}).get("capital", 0)) or eq
             day = self.markets[m].now().date().isoformat()
             last = float(prev["equity"].iloc[-1]) if len(prev) else cap
-            names = UNIVERSES.get(MARKET_UNIVERSE.get(m, ""), {})
+            from ..pipeline import FUND_NAMES
+            names = {**FUND_NAMES, **UNIVERSES.get(MARKET_UNIVERSE.get(m, ""), {})}
             held = self.store.get_positions(f"{m}_EV")
             orders = self.store.query_df("SELECT ticker, side, qty, price, status, reason FROM orders "
                                          "WHERE market=? AND ts LIKE ?", (f"{m}_EV", day + "%"))
@@ -503,6 +570,11 @@ class EventTrader:
                         self._log_line(m, f"DROP queued {e['ticker']}: {why} — {str(e.get('headline', ''))[:80]}")
                 queue = []
             self.store.kv_set(f"queue:{m}", queue[-50:])
+            if self._session_open(m) and self._minutes_since_open(m) >= 30 and self._minutes_to_close(m) > 30:
+                try:
+                    self.park(m)
+                except Exception:
+                    log.exception("parking idle money failed (%s)", m)
             if self._session_open(m) and self._minutes_to_close(m) <= 20:
                 self.exits(m)
             if (not self._session_open(m)) and mk.is_trading_day(mk.now().date()) and mk.now().time() > mk.close \

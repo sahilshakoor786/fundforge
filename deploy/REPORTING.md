@@ -74,3 +74,9 @@ the P&L table first.
   paper applications. US real money not before about Rs 1 lakh (a Rs 10,000 transfer costs ~11%). Hong Kong: not for real.
 - IPO desk looks twice: 14:40 (could be done for real; brokers want it before 3 pm) and 16:05 (APPLY then is marked LATE).
 - Personal amounts go only in his private money-book Sheet, never in this public repo or on the server's web page.
+
+## Mistakes check (from Wed 23 Dec)
+- reports/mistakes.txt (made after every update): each of the six pots against the index, split into idle money, costs, picks.
+- 21-23 Dec: Rs 4,891 behind the index in total = idle money 4,518 (92%), costs 387, picks +14 (nothing).
+- News trader from 24 Dec: records only (its rule failed on 418,062 headlines); its idle money waits in the index fund.
+  It sold its 4 US shares by the 3-day rule on Wed 23 Dec near the US close. Say "index fund", not "news trades", in reports.

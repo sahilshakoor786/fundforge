@@ -149,6 +149,8 @@ for t in ['NIFTYBEES.NS','JUNIORBEES.NS','GOLDBEES.NS']:
 fi
 # Where the money went so far (uses saved orders only, no orders placed).
 sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG why > reports/why.txt 2>&1
+# How far each pot is behind the index and why: idle money, costs, picks (reads saved numbers only).
+sudo -u fundforge timeout 120 $PY -m fundforge -c $CFG mistakes > reports/mistakes.txt 2>&1
 # Real-money plan for Rs 10,000 at today's prices (places nothing).
 sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG real-plan > reports/real_plan_log.txt 2>&1
 # Preview: what each market would buy now with the live settings (after every update, no orders).

@@ -205,6 +205,11 @@ events:
   # 21-23 Dec paper run: Sahil OK'd taking risk with pretend money, so the news trader also
   # trades an UNPROVEN model (only its top 20% calls, above costs) to build a live record.
   trade_without_model_pass: true
+  # The model then failed for good: 418,062 headlines, unseen test Jun 2025-Dec 2026, skill 0.00-0.01, its top picks
+  # lost 0.13-0.20% against the index after costs. So from 24 Dec it only records; it gets money back if it passes.
+  unproven_until: '2026-12-23'
+  # Biggest gap to the index in this run was money lying idle. From 24 Dec it waits in the index fund.
+  park_from: '2026-12-24'
   # Panic-dip buyer (dip study: after a 15%+ drop vs the index in 5 days, big names bounced
   # back on average over the next 5 days; US t 2.1, HK t 3.3). Skips drops with fraud/default news.
   dip:
@@ -215,6 +220,7 @@ events:
   markets:
     NSE:
       capital: 10000
+      park: NIFTYBEES.NS
       use_news_model: true
       min_pred3: 0.01
       min_pred3_unproven: 0.006
@@ -227,6 +233,7 @@ events:
       slippage_bps: 10
     US:
       capital: 200
+      park: SPY
       use_news_model: true
       min_pred3: 0.01
       min_pred3_unproven: 0.003
@@ -240,6 +247,7 @@ events:
       slippage_bps: 5
     HK:
       capital: 10000
+      park: 3115.HK
       use_news_model: true
       min_pred3: 0.01
       min_pred3_unproven: 0.006
