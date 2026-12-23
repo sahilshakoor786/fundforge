@@ -358,29 +358,34 @@ class EventTrader:
         self._log_line(m, f"BUY {qty:g} {e['ticker']} @ {px:,.2f} [{r.status}] — {e['kind']}: {e['headline'][:120]}")
 
     # ------------------------------------------------------------ idle money
-    def park(self, m: str) -> None:
-        """Once a day: money that no news trade needs goes into the index fund instead of lying idle."""
-        mc, mk = self._mc(m), self.markets[m]
-        fund, day = mc.get("park"), mk.now().date().isoformat()
-        if not fund or day < str(self.ec.get("park_from") or "9999") or self._kv(f"parked:{m}") == day:
-            return
-        br = self.brokers[m]
-        px = self._price(fund)
+    def park_plan(self, m: str) -> tuple[str, float, float, float] | None:
+        """(fund, units, price, idle money) the pot would buy now, or None without a price or a fund."""
+        mc, br = self._mc(m), self.brokers[m]
+        fund = mc.get("park")
+        px = self._price(fund) if fund else None
         if not px:
-            return                                            # no live price: try again at the next look
-        self.store.kv_set(f"parked:{m}", day)
-        pos = br.positions()
-        equity = br.cash() + sum(q * (self._price(t) or 0) for t, q in pos.items())
+            return None
+        equity = br.cash() + sum(q * (self._price(t) or 0) for t, q in br.positions().items())
         idle = br.cash() - 0.02 * equity
         lot = lots_for(self.cfg, m)[fund]
         qty = idle / (px * 1.004)
         qty = math.floor(qty * 1e4) / 1e4 if mc.get("fractional") else math.floor(qty / lot) * lot
-        if qty <= 0 or qty * px < 0.05 * equity:
+        return fund, (qty if qty > 0 and qty * px >= 0.05 * equity else 0.0), px, max(idle, 0.0)
+
+    def park(self, m: str) -> None:
+        """Once a day: money that no news trade needs goes into the index fund instead of lying idle."""
+        day = self.markets[m].now().date().isoformat()
+        if day < str(self.ec.get("park_from") or "9999") or self._kv(f"parked:{m}") == day:
             return
+        plan = self.park_plan(m)
+        if not plan:
+            return                                            # no live price: try again at the next look
+        fund, qty, px, _ = plan
+        self.store.kv_set(f"parked:{m}", day)
         cid = f"EV-{m}-{day}-{fund}-BUY"
-        if self.store.order_exists(cid):
+        if qty <= 0 or self.store.order_exists(cid):
             return
-        r = br.place(fund, "BUY", qty, px, cid)
+        r = self.brokers[m].place(fund, "BUY", qty, px, cid)
         self.store.record_order(f"{m}_EV", fund, "BUY", qty, r.avg_price or px, r.status, "idle money into the index fund", "paper", cid)
         self._log_line(m, f"BUY {qty:g} {fund} @ {px:,.2f} [{r.status}] - idle money into the index fund")
 
@@ -598,3 +603,17 @@ def cmd_event_run(cfg, args) -> None:
     if cfg.get("mode") != "paper":
         raise SystemExit("event trader runs in paper mode only")
     EventTrader(cfg).run_forever()
+
+
+def cmd_park_check(cfg, args) -> None:
+    """What the idle news money would buy right now. Reads prices, places nothing."""
+    tr = EventTrader(cfg)
+    print(f"=== idle news money: what it would buy from {tr.ec.get('park_from')} (nothing placed) ===")
+    for m in tr.markets:
+        p = tr.park_plan(m)
+        cash = tr.brokers[m].cash()
+        if not p:
+            print(f"{m}: PROBLEM: no price for {tr._mc(m).get('park')}")
+            continue
+        fund, q, px, _ = p
+        print(f"{m}: cash {cash:,.2f}: BUY {q:g} {fund} @ {px:,.2f} = {q * px:,.2f}, left in cash {cash - q * px:,.2f}")

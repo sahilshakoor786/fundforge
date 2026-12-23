@@ -214,6 +214,7 @@ def main(argv=None) -> None:
     p = sub.add_parser("loss-lab", help="how often the bot's own funds show a loss, by holding time")
     p.add_argument("--out", default="reports/loss_lab.txt")
     sub.add_parser("why", help="profit so far split into what the shares did and what trading cost, per trade")
+    sub.add_parser("park-check", help="what the idle news money would buy now (places nothing)")
     p = sub.add_parser("mistakes", help="all pots: gap to the index split into idle money, costs and picks")
     p.add_argument("--usd", type=float, default=92.8); p.add_argument("--hkd", type=float, default=11.84)
     p = sub.add_parser("real-plan", help="what a real-money start would buy, cost and need as a transfer (places nothing)")
@@ -291,6 +292,9 @@ def main(argv=None) -> None:
     if args.cmd == "why":
         from .why import cmd_why
         return cmd_why(cfg, args)
+    if args.cmd == "park-check":
+        from .events.live import cmd_park_check
+        return cmd_park_check(cfg, args)
     if args.cmd == "mistakes":
         from .mistakes import cmd_mistakes
         return cmd_mistakes(cfg, args)
