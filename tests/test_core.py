@@ -1342,6 +1342,9 @@ def test_tomorrow_in_india_idle_cash_is_used_once_and_nothing_is_sold(tmp_path):
     names = {j for j, _ in e2.due_jobs(datetime(2026, 12, 23, 4, 21, tzinfo=timezone.utc))}
     assert "sweep:NSE" in names and "rebalance:NSE" not in names and "sweep:HK" not in names and "sweep:US" not in names
     names = {j for j, _ in e2.due_jobs(datetime(2027, 1, 6, 4, 21, tzinfo=timezone.utc))}
+    assert "rebalance:NSE" not in names                              # India is frozen since 23 Dec: no switch on 6 January
+    e2.cfg.set("markets.NSE.force_rebalance_from", "2027-01-06")     # the date rule itself still works
+    names = {j for j, _ in e2.due_jobs(datetime(2027, 1, 6, 4, 21, tzinfo=timezone.utc))}
     assert "rebalance:NSE" in names
 
 
