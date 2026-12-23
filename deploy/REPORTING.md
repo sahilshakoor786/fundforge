@@ -151,3 +151,17 @@ the P&L table first.
 - Third quick method, pretend money: may buy or sell every minute on 1-minute prices (4 US, 4 Indian shares). Test: reports/quick_fast.txt.
 - Real high-frequency trading is not possible from this server: free prices come seconds late, one look a minute, retail fees per trade.
 - Never offer the every-minute method for real money unless it earns after costs in the live test.
+
+## 23 Dec, 23:29: "search the entire web, read papers, videos, other people's repos, run the hypotheses, then make conclusions"
+Read: 3 arXiv papers on AI trading (one only up to 100,000 of 114,600 characters), abstracts/summaries of about ten others, 11 GitHub
+projects, 5 video transcripts. Tests: reports/why_lab.txt and reports/why_check.txt (200 Indian and 613 US shares, 11 years).
+- Main reason for losses: the pattern in a short trade is smaller than its cost. India, newer half, extra per trade: 1 day -0.06%, 3 months +3.0%;
+  cost of one buy and sale with Rs 10,000 split in three: 0.78%.
+- Luck: 41% (India) / 45% (US) of coin-flip bots are in profit after 3 days, 5% / 19% after a year; the fund: 56% / 58% and 82%.
+- Quick profits win often and earn little: sell at +3% won 75%, made +0.39% a trade; hold a month won 55%, made +1.35% (India, before costs).
+- S&P 500 fund since 1993: +10.5% a year held, +0.4% a year only by day. (India's opening prices for the fund look wrong: do not quote its split.)
+- Lead 1 rejected: India, 3%+ falls at the open: +147% over 11 years after costs, but +86% of it in 2020, -19% in 2026, nothing on 5-minute prices.
+- Lead 2 kept as a side test: India, 10 strongest of 3 months, held a month: +0.85% a month before costs, 9 of 11 years, luck 2.3; today's list
+  flatters it and Rs 10,000 is too small for it.
+- Monthly switching (Nifty/gold/cash): 10.4-14.0% a year by setting, against 11.9% for the 3-fund mix: no change.
+Decision: real money stays with the fund plan; the quick traders stay on pretend money.
