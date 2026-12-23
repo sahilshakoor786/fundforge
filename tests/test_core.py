@@ -1661,3 +1661,6 @@ def test_busiest_shares_choice_stop_and_money(tmp_path):
     p.step(rule, {"A": b, "D": late}, {"A": 102.6, "D": 102.6}, 585, "t2"); assert not p.s["watch"] and list(p.s["hold"]) == ["A"]    # an old breakout is not chased
     p.step(rule, {}, {"A": 102.0}, 590, "t3"); assert not p.s["hold"] and p.s["trades"][-1]["why"] == "stop"
     assert abs(p.s["cash"] - 100 - p.s["trades"][-1]["made"]) < 1e-9 and p.s["trades"][-1]["made"] < 0
+    from fundforge.quick import opening
+    three = [(555, 100, 103, 99, 102, 0), (560, 102, 104, 101, 103, 50), (565, 103, 105, 98, 104, 70), (570, 104, 106, 104, 105, 9)]
+    assert opening(three, "INDIA") == [(555, 100, 105, 98, 104, 120), three[3]] and opening(three[:2], "INDIA") == three[:2]

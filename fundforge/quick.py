@@ -158,6 +158,17 @@ BUSY = {"3 busiest, tight stop": (3, "atr", False), "3 busiest, stop at first lo
         "the busiest one, first low": (1, "low", False)}
 
 
+OPENING = {"US": 1, "INDIA": 3}                           # 5-minute bars in the opening range; the price site shows no volume for India's first bar
+
+
+def opening(b, m):
+    """Joins the first bars of a day into one opening bar."""
+    n = OPENING[m]
+    if n == 1 or len(b) < n or b[0][0] != MARKETS[m]["open"]: return b
+    f = b[:n]
+    return [(f[0][0], f[0][1], max(r[2] for r in f), min(r[3] for r in f), f[-1][4], sum(r[5] for r in f))] + b[n:]
+
+
 def known(xs):
     """From the finished days of one share: (usual volume of the first bar, usual daily range), or None if too few days."""
     xs = [x for x in xs if x["prev"] and x["v0"] is not None][-14:]
@@ -197,7 +208,7 @@ def _t(xs):
 
 
 def lab(get=fetch, out=Path("reports/quick_lab.txt"), pick=Path("data/quick_rule.json"), wait=time.sleep):
-    L = ["=== quick-lab v2 ===", "Buying and selling within one day, on past prices, after costs. Six shares a market, equal money, no overnight holding.",
+    L = ["=== quick-lab v3 ===", "Buying and selling within one day, on past prices, after costs. Six shares a market, equal money, no overnight holding.",
          "The first 60% of the days is the search, the last 40% is unseen. 'hold' = simply holding the fund day and night.", ""]
     best = {}
     for m, k in MARKETS.items():
@@ -245,7 +256,7 @@ def lab_busy(get, L, wait):
     for m, k in MARKETS.items():
         data = {}
         for s in dict.fromkeys(MORE[m] + [k["bench"]]):
-            try: data[s] = prepare(to_days(get(s, "60d"), m))
+            try: data[s] = prepare({d: opening(b, m) for d, b in to_days(get(s, "60d"), m).items()})
             except Exception: pass
             wait(1.2)
         dates = sorted({x["day"] for v in data.values() for x in v})
@@ -254,7 +265,7 @@ def lab_busy(get, L, wait):
         bench = {x["day"]: x["c"][0] > x["o"][0] for x in data[k["bench"]] if x["c"]}
         dates = dates[11:]; cut = dates[int(len(dates) * 0.6)]
         L += [f"{m}, BUSIEST SHARES of {len(data) - 1}, 5-minute prices: {dates[0]} to {dates[-1]}",
-              f"   {'rule':<31}{'trades':>7}{'won':>6}{'each before':>13}{'cost':>7}{'each after':>12}{'search':>9}{'unseen':>9}{'luck test':>11}   (search/unseen: whole pot, per year, simple)"]
+              f"   opening range {5 * OPENING[m]} minutes", f"   {'rule':<31}{'trades':>7}{'won':>6}{'each before':>13}{'cost':>7}{'each after':>12}{'search':>9}{'unseen':>9}{'luck test':>11}   (search/unseen: whole pot, per year, simple)"]
         res = []
         for name, (slots, kind, up) in BUSY.items():
             cost, day_net, each = round_trip(m, slots, SLIP2[m]), {}, []
@@ -394,13 +405,13 @@ def busy_look(p, rule, memo, day, mi, last, when):
     if memo.get("day") != day:
         memo.update(day=day, usual={})
         for s in MORE[m]:
-            try: memo["usual"][s] = known(prepare({d: b for d, b in to_days(fetch(s, "1mo"), m).items() if d < day}))
+            try: memo["usual"][s] = known(prepare({d: opening(b, m) for d, b in to_days(fetch(s, "1mo"), m).items() if d < day}))
             except urllib.error.HTTPError as e:
                 if e.code == 429: raise
             except Exception: pass
             time.sleep(0.5)
         return
-    if mi < k["open"] + 6: return
+    if mi < k["open"] + 5 * OPENING[m] + 1: return
     if p.s["day"] != day:
         first = {}
         for s in MORE[m] + [k["bench"]]:
@@ -409,7 +420,7 @@ def busy_look(p, rule, memo, day, mi, last, when):
                 if e.code == 429: raise
                 b = None
             except Exception: b = None
-            if b and b[0][0] == k["open"]: first[s] = b[0][1:]
+            if b and b[0][0] == k["open"] and len(b) >= OPENING[m]: first[s] = opening(b, m)[0][1:]
             time.sleep(0.25)
         if len(first) < len(MORE[m]) // 2: return                           # holiday, or prices not there yet
         bench = first.pop(k["bench"], None)
@@ -418,7 +429,7 @@ def busy_look(p, rule, memo, day, mi, last, when):
     for s in set(p.s["watch"]) | set(p.s["hold"]):
         r = fetch(s, "1d")
         if time.time() - r["meta"]["regularMarketTime"] > 300: continue
-        px[s] = float(r["meta"]["regularMarketPrice"]); bars[s] = to_days(r, m, upto=time.time()).get(day); time.sleep(0.3)
+        px[s] = float(r["meta"]["regularMarketPrice"]); bars[s] = opening(to_days(r, m, upto=time.time()).get(day) or [], m); time.sleep(0.3)
     last[m] = {**last.get(m, {}), **px}
     if not p.s["bench0"] and k["bench"] in last[m]: p.s["bench0"] = last[m][k["bench"]]
     p.step(rule, bars, px, mi, when)
