@@ -77,6 +77,6 @@ the P&L table first.
 
 ## Mistakes check (from Wed 23 Dec)
 - reports/mistakes.txt (made after every update): each of the six pots against the index, split into idle money, costs, picks.
-- 21-23 Dec: Rs 4,891 behind the index in total = idle money 4,518 (92%), costs 387, picks +14 (nothing).
+- 21-23 Dec: Rs 4,891 behind the index in total = idle money 4,563 (93%), costs 387, picks +59 (nothing).
 - News trader from 24 Dec: records only (its rule failed on 418,062 headlines); its idle money waits in the index fund.
   It sold its 4 US shares by the 3-day rule on Wed 23 Dec near the US close. Say "index fund", not "news trades", in reports.

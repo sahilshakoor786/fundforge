@@ -378,12 +378,12 @@ class Engine:
             sc = sc[[t for t in sc.index if t.upper() not in excl]]
             picks = list(sc.nlargest(10).index)
             # carry the value earned so far into the new month's picks
-            growth = float(rec.get("growth", 1.0)) * (1 + self._shadow_ret(rec, close)) if rec else 1.0
-            rec = {"pattern": pat, "since": rec.get("since", str(d.date())), "month": f"{d.year}-{d.month:02d}",
+            growth = float(rec.get("growth", 1.0)) * (1 + self._shadow_ret(rec, close, state.panel["close"])) if rec else 1.0
+            rec = {"pattern": pat, "since": rec.get("since", str(d.date())), "day": str(d.date()), "month": f"{d.year}-{d.month:02d}",
                    "growth": growth * (1 - cost), "entry": {t: float(close[t]) for t in picks},
                    "bench_start": rec.get("bench_start", float(state.bench.iloc[-1]))}
             self.store.kv_set(key, rec)
-        total = float(rec["growth"]) * (1 + self._shadow_ret(rec, close)) - 1
+        total = float(rec["growth"]) * (1 + self._shadow_ret(rec, close, state.panel["close"])) - 1
         bench = float(state.bench.iloc[-1]) / float(rec["bench_start"]) - 1
         return {"pattern": pat, "since": rec["since"], "return_pct": total, "index_pct": bench,
                 "picks": list(rec["entry"])}
@@ -420,8 +420,16 @@ class Engine:
                 "waiting": rec["open"]["day"] if rec.get("open") else None}
 
     @staticmethod
-    def _shadow_ret(rec: dict, close: pd.Series) -> float:
-        r = [float(close.get(t)) / p - 1 for t, p in (rec.get("entry") or {}).items()
+    def _shadow_ret(rec: dict, close: pd.Series, hist: pd.DataFrame | None = None) -> float:
+        entry = dict(rec.get("entry") or {})
+        day = rec.get("day") or (rec.get("since") if str(rec.get("since", ""))[:7] == rec.get("month") else None)
+        if hist is not None and day:                  # after a share split the saved entry price is on the old scale
+            row = hist[hist.index <= pd.Timestamp(day)]
+            for t, p in entry.items():
+                was = float(row[t].iloc[-1]) if len(row) and t in row else float("nan")
+                if p and was == was and not 0.7 < was / p < 1.4:
+                    entry[t] = was
+        r = [float(close.get(t)) / p - 1 for t, p in entry.items()
              if p and close.get(t) == close.get(t)]
         return float(np.mean(r)) if r else 0.0
 

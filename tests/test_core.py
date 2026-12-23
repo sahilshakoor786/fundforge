@@ -1445,3 +1445,11 @@ def test_gap_to_the_index_is_split_into_idle_money_costs_and_picks():
     g = split_gap([(103.0, 0.0, 102.0)], 100.0, 100.0, 0.5)                               # half the day in cash on average
     assert abs(g["profit"] - 3) < 1e-9 and abs(g["gap"] - 1) < 1e-9 and abs(g["idle"] + 1.0) < 1e-9
     assert abs(g["idle"] + g["costs"] + g["picks"] - g["gap"]) < 1e-9
+
+
+def test_side_test_survives_a_share_split():
+    from fundforge.engine import Engine
+    idx = pd.bdate_range("2026-12-21", periods=3)
+    h = pd.DataFrame({"A": [2830.0, 2736.75, 2800.0], "B": [100.0, 100.0, 110.0]}, index=idx)     # history already divided by 20
+    rec = {"since": "2026-12-22", "month": "2026-12", "entry": {"A": 54735.0, "B": 100.0}}
+    assert abs(Engine._shadow_ret(rec, h.iloc[-1], h) - ((2800 / 2736.75 - 1) + 0.10) / 2) < 1e-9
