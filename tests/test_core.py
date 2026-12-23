@@ -1474,3 +1474,34 @@ def test_automatic_plan_split_buys_whole_units_of_every_fund():
     least = sip_least(live)
     assert least <= 2500 and all(n >= 1 for n in sip_split(least, live)[0].values())
     assert min(sip_split(1300, live)[0].values()) == 0                 # too small: no Next 50 unit
+
+
+def test_us_pot_trades_alone_and_never_spends_more_than_the_small_pot():
+    from fundforge.execution.base import OrderResult
+    from fundforge.foreign import order_size, run
+
+    class Acct:                                                   # a practice account with $100,000 of pretend money
+        def __init__(s): s.c, s.p, s.px, s.sent = 100_000.0, {}, 728.0, []
+        def cash(s): return s.c
+        def positions(s): return dict(s.p)
+        def quotes(s, t): return {"SPY": s.px}
+        def place(s, t, side, q, px, cid):
+            if cid in s.sent: return OrderResult(False, "rejected", message="client_order_id must be unique")
+            s.sent.append(cid); s.c -= q * px; s.p[t] = s.p.get(t, 0) + q
+            return OrderResult(True, "submitted")
+    a = Acct(); nw = lambda *_: None
+    st, say = run(a, {}, 93.23, False, "2026-12-24", wait=nw)     # market closed: nothing
+    assert not a.sent and "pot $93.23" in say[-1]
+    st, say = run(a, st, 93.23, True, "2026-12-24", wait=nw)
+    assert len(a.sent) == 1 and 100_000 - a.c <= 93.23 and a.p["SPY"] * 728 > 91 and "BOUGHT" in say[0]
+    st, say = run(a, st, 93.23, True, "2026-12-24", wait=nw)      # same day again, and the next days: no money left, no order
+    st, say = run(a, st, 93.23, True, "2026-12-28", wait=nw)
+    assert len(a.sent) == 1
+    a.px = 800.0
+    st, say = run(a, st, 93.23, True, "2026-12-29", wait=nw)
+    assert abs(st["value"] - (93.23 + a.p["SPY"] * 72)) < 0.01 and len(a.sent) == 1
+    assert order_size(4.0, 728) == 0
+    b = Acct(); b.p = {"TSLA": 3}
+    assert "PROBLEM" in run(b, {}, 93.23, True, "2026-12-24", wait=nw)[1][0] and not b.sent
+    import fundforge.foreign as F, inspect
+    assert "https://api.alpaca.markets" not in inspect.getsource(F) and "live=True" not in inspect.getsource(F)

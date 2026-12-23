@@ -98,3 +98,10 @@ the P&L table first.
   by Alpaca. Zerodha/INDmoney/Vested/Groww US investing: no way found for an individual's bot. moomoo/Tiger/Longbridge/Saxo: found no
   proof that they accept residents of India.
 - Forex and margin are not allowed under RBI's LRS. Claude places no real orders; the bot may, once he connects and switches it on.
+
+## 23 Dec, 21:45: he can start with only Rs 10,000
+- Hong Kong is out at that size (one block of the index fund ~Rs 97,000). US first. Sending Rs 10,000 abroad costs ~Rs 700-1,350
+  (7-13%), Rs 1 lakh ~Rs 1,300-2,600 (1.3-2.6%). India-listed foreign ETFs trade 11-99% above their value (2 Dec): do not use.
+- fundforge/foreign.py: US pot at Alpaca, practice account only, run by the bot alone (cron hourly in the US session), acts as if it had
+  Rs 10,000 minus bank charges (~$93). He types the practice keys himself on the server: `fundforge-keys`. Result: reports/foreign.txt.
+- Real switch for Alpaca is a later, separate step (needs Alpaca's yes to a resident of India, and his own hand).

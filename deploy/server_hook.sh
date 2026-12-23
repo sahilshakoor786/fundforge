@@ -17,6 +17,7 @@ cat > /etc/cron.d/fundforge <<'CRON'
 30 10 * * 0 root pgrep -f "[m] fundforge -c config/paper_3day.yaml news-model" >/dev/null || { cd /opt/fundforge/app && sudo -u fundforge .venv/bin/python -m fundforge -c config/paper_3day.yaml news-model --months 1 > reports/news_model_weekly_log.txt 2>&1; }
 10 9 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk --early > reports/ipo_desk_early.txt 2>&1
 35 10 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk > reports/ipo_desk_log.txt 2>&1
+12 14-20 * * 1-5 fundforge /usr/local/bin/fundforge-foreign >/dev/null 2>&1
 CRON
 PY=.venv/bin/python
 CFG=config/paper_3day.yaml
@@ -149,6 +150,10 @@ for t in ['NIFTYBEES.NS','JUNIORBEES.NS','GOLDBEES.NS']:
 fi
 # Where the money went so far (uses saved orders only, no orders placed).
 sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG why > reports/why.txt 2>&1
+# US pot at Alpaca (practice): the command for the keys, and the hourly run.
+install -m 755 deploy/fundforge-keys /usr/local/bin/fundforge-keys
+install -m 755 deploy/fundforge-foreign /usr/local/bin/fundforge-foreign
+sudo -u fundforge timeout 120 /usr/local/bin/fundforge-foreign >/dev/null 2>&1
 # How far each pot is behind the index and why: idle money, costs, picks (reads saved numbers only).
 sudo -u fundforge timeout 120 $PY -m fundforge -c $CFG mistakes > reports/mistakes.txt 2>&1
 sudo -u fundforge timeout 120 $PY -m fundforge -c $CFG park-check > reports/park_check.txt 2>&1
