@@ -1523,3 +1523,57 @@ def test_us_pot_no_order_on_an_old_price_or_a_blocked_account(tmp_path):
     say, bad, _ = look(a, 93.23, "practice", lambda *_: None); assert not a.o and "old" in say[0]
     b = _Alpaca(); b.account = lambda: {"status": "ACTIVE", "cash": "100", "trading_blocked": True}
     assert look(b, 93.23, "practice", lambda *_: None)[1] and not b.o
+
+
+class _Kite:
+    """A pretend Zerodha: today's orders vanish overnight and become holdings, like the real one."""
+    def __init__(s, cash=10_000.0, refuse=False): s.c, s.o, s.h, s.px, s.refuse, s.out = cash, [], {}, dict(NIFTYBEES=290.4, JUNIORBEES=778.2, GOLDBEES=101.7), refuse, False
+    def __call__(s, mode, key, token=""): return s
+    def session(s, rt, secret): return {"user_id": "AB1234", "access_token": "tok" + rt}
+    def orders(s):
+        from fundforge.zerodha_pot import LoggedOut
+        if s.out: raise LoggedOut
+        return [dict(x) for x in s.o]
+    def holdings(s): return [dict(tradingsymbol=f, quantity=0, t1_quantity=n, average_price=c / n) for f, (n, c) in s.h.items()]
+    def positions(s): return [dict(tradingsymbol=o["tradingsymbol"], product="CNC", quantity=o["filled_quantity"], average_price=o["price"]) for o in s.o if o["filled_quantity"]]
+    def cash(s): return s.c
+    def buy(s, f, n, lim):
+        assert f in s.px and n == int(n) > 0 and lim <= s.px[f] * 1.0031
+        ok = not s.refuse; s.c -= n * s.px[f] if ok else 0
+        s.o.append(dict(tradingsymbol=f, tag="FFZ" + f[:9], quantity=n, filled_quantity=n if ok else 0, price=s.px[f], status="COMPLETE" if ok else "REJECTED", status_message="no"))
+    def night(s):
+        for o in s.o:
+            u, c = s.h.get(o["tradingsymbol"], (0, 0.0)); s.h[o["tradingsymbol"]] = (u + o["filled_quantity"], c + o["filled_quantity"] * o["price"])
+        s.o = []
+
+
+def test_zerodha_pot_buys_three_funds_inside_the_limit_and_only_after_his_login(tmp_path):
+    from fundforge.zerodha_pot import IST, login, main
+    (tmp_path / "zerodha.env").write_text("KITE_KEY=k\nKITE_SECRET=s\nKITE_USER=AB1234\n"); (tmp_path / "limit").write_text("10000")
+    k, day = _Kite(cash=15_000.0), lambda d, h=11: datetime(2026, 12, d, h, 0, tzinfo=IST)
+    go = lambda now: main("real", etc=tmp_path, home=tmp_path, kite=k, now=now, prices=lambda n: (k.px, True), wait=lambda *_: None)
+    enter = lambda now, a="http://127.0.0.1/?request_token=abc&status=success": login("real", etc=tmp_path, home=tmp_path, ask=lambda *_: a, kite=k, now=now)
+    go(day(28)); assert not k.o                                                     # no login: nothing
+    assert not enter(day(28), "http://127.0.0.1/?status=cancelled") and enter(day(28))
+    assert oct((tmp_path / "token").stat().st_mode)[-3:] == "600"
+    go(day(28, 8)); assert not k.o                                                  # before the market opens
+    go(day(28)); go(day(28, 12)); assert [o["quantity"] for o in k.o] == [1, 1, 1]  # first round: one each, once a day
+    k.night(); go(day(29)); assert not k.o                                          # yesterday's login has ended
+    enter(day(29)); go(day(29)); k.night()
+    paid = sum(c for _, c in k.h.values()); val = {f: n * k.px[f] for f, (n, _) in k.h.items()}
+    assert 9_000 < paid <= 10_000 and max(val.values()) <= 4_000 and min(val.values()) > 2_500
+    n = dict(k.h); enter(day(30)); go(day(30)); assert not k.o and k.h == n         # money left at the broker, but the limit is reached
+    k.out = True; go(day(30)); assert not (tmp_path / "OFF").exists()               # logged out is not a problem
+    r = _Kite(refuse=True); main("real", etc=tmp_path, home=tmp_path, kite=r, now=day(30), prices=lambda n: (r.px, True), wait=lambda *_: None)
+    assert (tmp_path / "OFF").exists() and len(r.o) == 3
+    r.o = []; main("real", etc=tmp_path, home=tmp_path, kite=r, now=day(30), prices=lambda n: (r.px, True), wait=lambda *_: None); assert not r.o
+
+
+def test_zerodha_check_places_nothing_and_counts_days(tmp_path):
+    from fundforge.zerodha_pot import IST, check
+    px = dict(NIFTYBEES=290.4, JUNIORBEES=778.2, GOLDBEES=101.7)
+    for d, h, fresh in ((24, 11, True), (24, 13, True), (25, 11, False), (28, 20, True), (28, 11, True)):
+        check(tmp_path, tmp_path / "c.txt", datetime(2026, 12, d, h, tzinfo=IST), lambda n: (px, fresh))
+    assert "clean check days: 2 of 3" in (tmp_path / "c.txt").read_text()
+    check(tmp_path, tmp_path / "c.txt", datetime(2026, 12, 29, 11, tzinfo=IST), lambda n: 1 / 0)
+    assert "clean check days: 0 of 3" in (tmp_path / "c.txt").read_text()

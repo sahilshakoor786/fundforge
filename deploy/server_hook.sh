@@ -18,6 +18,7 @@ cat > /etc/cron.d/fundforge <<'CRON'
 10 9 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk --early > reports/ipo_desk_early.txt 2>&1
 35 10 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk > reports/ipo_desk_log.txt 2>&1
 12 14-20 * * 1-5 fundforge /usr/local/bin/fundforge-foreign >/dev/null 2>&1
+47 4,6,8 * * 1-5 fundforge cd /opt/fundforge/app && python3 fundforge/zerodha_pot.py check >/dev/null 2>&1
 CRON
 # Real money switched on: new code comes in only when Sahil types fundforge-update himself.
 [ -f /etc/fundforge/updates.off ] && sed -i '/fundforge-update/d' /etc/cron.d/fundforge
@@ -156,6 +157,8 @@ sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG why > reports/why.txt 2>&1
 install -m 755 deploy/fundforge-keys /usr/local/bin/fundforge-keys
 install -m 755 deploy/fundforge-foreign /usr/local/bin/fundforge-foreign
 install -m 755 deploy/fundforge-real /usr/local/bin/fundforge-real
+install -m 755 deploy/fundforge-zerodha /usr/local/bin/fundforge-zerodha
+sudo -u fundforge timeout 90 python3 fundforge/zerodha_pot.py check >/dev/null 2>&1
 sudo -u fundforge timeout 120 /usr/local/bin/fundforge-foreign >/dev/null 2>&1
 # How far each pot is behind the index and why: idle money, costs, picks (reads saved numbers only).
 sudo -u fundforge timeout 120 $PY -m fundforge -c $CFG mistakes > reports/mistakes.txt 2>&1

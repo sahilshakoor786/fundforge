@@ -1,0 +1,46 @@
+#!/bin/bash
+# India pot at Zerodha. Only Sahil types this, on the server.
+#   fundforge-zerodha practice | on | login | off | status
+R=${FF_ROOT:-}; APP=$R/opt/fundforge/app; HOME_=$R/var/lib/fundforge-zerodha; ETC=$R/etc/fundforge; CODE=$R/opt/fundforge-real
+[ -n "$R" ] || [ "$(id -u)" = 0 ] || { echo "Run this as root."; exit 1; }
+as() { if [ -n "$R" ]; then "$@"; else sudo -u ffreal "$@"; fi; }
+case "$1" in
+practice)
+  id ffreal >/dev/null 2>&1 || [ -n "$R" ] || useradd --system --no-create-home --shell /usr/sbin/nologin ffreal
+  install -d -m 700 $([ -n "$R" ] || echo "-o ffreal -g ffreal") "$HOME_-practice"
+  echo "Zerodha's practice server, pretend money. The practice user is on https://kite.trade/docs/connect/v3/sandbox/"
+  as python3 "$APP/fundforge/zerodha_pot.py" login practice && as python3 "$APP/fundforge/zerodha_pot.py" practice; exit;;
+login)
+  [ -f "$ETC/zerodha.env" ] && [ ! -f "$HOME_/OFF" ] || { echo "Real money is not switched on. Type:  fundforge-zerodha on"; exit 1; }
+  as python3 "$CODE/zerodha_pot.py" login real && as python3 "$CODE/zerodha_pot.py" real; exit;;
+status)
+  [ -f "$HOME_/OFF" ] && echo "Real money is OFF: $(cat "$HOME_/OFF")"
+  [ -f "$HOME_/log.txt" ] && tail -6 "$HOME_/log.txt" || echo "Nothing bought at Zerodha yet."; exit 0;;
+off)
+  mkdir -p "$HOME_"; echo "you switched it off" > "$HOME_/OFF"; rm -f "$HOME_/token" "$R/etc/cron.d/fundforge-zerodha"
+  echo "OFF. The bot buys nothing more. What you own stays yours; sell it in Kite if you want."; exit 0;;
+on) ;;
+*) echo "Type:  fundforge-zerodha practice | on | login | off | status"; exit 1;;
+esac
+N=$(python3 -c "import json;print(len(json.load(open('$APP/data/zerodha_pot.json'))['clean']))" 2>/dev/null || echo 0)
+[ "$N" -ge 3 ] || { echo "Not yet: $N of 3 clean check days. Nothing changed."; exit 1; }
+echo "REAL MONEY at Zerodha: the bot buys NIFTYBEES, JUNIORBEES and GOLDBEES. They can fall and you can lose money."
+echo "NSE allows this only if Zerodha accepts this bot as your own. They must know that an AI wrote the code."
+read -r -p "1. Has Zerodha said yes to that in writing? Type YES: " Y
+[ "$Y" = "YES" ] || { echo "Then it stays off. Nothing changed."; exit 1; }
+echo "   In your Zerodha developer profile, register this server's address: $(curl -4 -s https://api.ipify.org || echo 65.20.94.189)"
+read -r -p "2. API key: " K; read -r -s -p "3. API secret (stays blank while you paste): " S; echo
+read -r -p "4. Your Zerodha client ID: " U
+[[ "$K" =~ ^[A-Za-z0-9]+$ && "$S" =~ ^[A-Za-z0-9]+$ && "$U" =~ ^[A-Z0-9]+$ ]] || { echo "One of these looks wrong. Nothing changed."; exit 1; }
+read -r -p "5. The most it may ever spend, in rupees: " L; read -r -p "   Same number again: " L2
+[[ "$L" =~ ^[0-9]+$ ]] && [ "$L" = "$L2" ] && [ "$L" -ge 1300 ] || { echo "The numbers do not match or are under 1300. Nothing changed."; exit 1; }
+read -r -p "6. Type  REAL MONEY  to switch it on: " Y
+[ "$Y" = "REAL MONEY" ] || { echo "Nothing changed."; exit 1; }
+id ffreal >/dev/null 2>&1 || [ -n "$R" ] || useradd --system --no-create-home --shell /usr/sbin/nologin ffreal
+mkdir -p "$HOME_" "$ETC" "$CODE"; install -m 755 "$APP/fundforge/zerodha_pot.py" "$CODE/zerodha_pot.py"    # a fixed copy
+( umask 077; printf 'KITE_KEY=%s\nKITE_SECRET=%s\nKITE_USER=%s\n' "$K" "$S" "$U" > "$ETC/zerodha.env" ); chmod 640 "$ETC/zerodha.env"
+echo "$L" > "$HOME_/limit"; rm -f "$HOME_/OFF" "$HOME_/token"; chmod 700 "$HOME_"
+[ -n "$R" ] || { chown root:ffreal "$ETC/zerodha.env"; chown -R ffreal:ffreal "$HOME_"; }
+touch "$ETC/updates.off"; sed -i '/fundforge-update/d' "$R/etc/cron.d/fundforge" 2>/dev/null
+echo '22 4-9 * * 1-5 ffreal /usr/bin/python3 /opt/fundforge-real/zerodha_pot.py real >/dev/null 2>&1' > "$R/etc/cron.d/fundforge-zerodha"
+echo "ON. Limit Rs $L. On a day it should buy, type:  fundforge-zerodha login      To stop it:  fundforge-zerodha off"

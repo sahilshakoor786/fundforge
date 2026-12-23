@@ -122,3 +122,11 @@ the P&L table first.
   The bot itself may place orders there only if Zerodha confirms in writing that he qualifies for the static-IP route, knowing that an AI
   wrote the code. No untrue undertaking.
 - Hong Kong and others: one Interactive Brokers account, about Rs 1 lakh for one block of the fund.
+
+## 23 Dec, 22:23: "I will take confirmation from them, you just prepare"
+- India pot at Zerodha is prepared: fundforge/zerodha_pot.py + `fundforge-zerodha practice | on | login | off | status` (he types them).
+  Buys the 3 India funds only, limit orders, one round a day, first round one unit each, never sells, never above his rupee limit,
+  switches itself OFF on a refused order. Uses Zerodha's free plan (no prices there, so prices come from Yahoo).
+- `on` asks first whether Zerodha has said yes IN WRITING, knowing that an AI wrote the code. Needs 3 clean check days
+  (reports/zerodha_check.txt, no account, no orders). He logs in only on days it should buy (their login ends at 6 in the morning).
+- Tested only against a pretend Zerodha so far. `practice` runs it on Zerodha's own practice server; he does that login himself.
