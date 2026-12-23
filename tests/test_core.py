@@ -1,6 +1,7 @@
 """Core safety tests. Run: python -m pytest -q"""
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timezone
 
 import numpy as np
@@ -1577,3 +1578,58 @@ def test_zerodha_check_places_nothing_and_counts_days(tmp_path):
     assert "clean check days: 2 of 3" in (tmp_path / "c.txt").read_text()
     check(tmp_path, tmp_path / "c.txt", datetime(2026, 12, 29, 11, tzinfo=IST), lambda n: 1 / 0)
     assert "clean check days: 0 of 3" in (tmp_path / "c.txt").read_text()
+
+
+def _qbars(paths, m="US", bar=5, start=(2026, 11, 2)):
+    """Yahoo-shaped answer from a list of daily close paths."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    from fundforge.quick import MARKETS
+    k, d, ts, q = MARKETS[m], datetime(*start, tzinfo=ZoneInfo(MARKETS[m]["tz"])), [], dict(open=[], high=[], low=[], close=[], volume=[])
+    for path in paths:
+        while d.weekday() > 4: d += timedelta(days=1)
+        prev = path[0]
+        for i, c in enumerate(path[1:]):
+            ts.append(int((d + timedelta(minutes=k["open"] + i * bar)).timestamp()))
+            for key, v in zip(q, (prev, max(prev, c), min(prev, c), c, 1000)): q[key].append(v)
+            prev = c
+        d += timedelta(days=1)
+    return {"timestamp": ts, "indicators": {"quote": [q]}, "meta": {}}
+
+
+def test_quick_rules_never_look_ahead_and_costs_are_paid(tmp_path):
+    import random
+    from fundforge.quick import RULES, day_result, lab, prepare, round_trip, to_days
+    rnd = random.Random(3); p, paths = 100.0, []
+    for _ in range(40):
+        path = [p]
+        for _ in range(78): path.append(path[-1] * (1 + rnd.gauss(0, 0.001)))
+        paths.append(path); p = path[-1]
+    days = to_days(_qbars(paths), "US")
+    full = prepare(days)
+    d = sorted(days)[-1]
+    for i in (10, 40, 70):                                              # the same decision with and without the later bars
+        cut = prepare({**days, d: days[d][:i + 1]})
+        for n, r in RULES.items():
+            for on in (False, True): assert r(cut[-1], i, on, 1, 5, 960) == r(full[-1], i, on, 1, 5, 960), n
+    assert 0.0002 < round_trip("US") < 0.0006 and 0.0010 < round_trip("INDIA") < 0.0018
+    up = prepare(to_days(_qbars([[100] * 79] * 10 + [[100 * 1.001 ** i for i in range(79)]]), "US"))[-1]
+    g, n = day_result(RULES["breakout of first 30 min"], up, 5, 960, 0); assert n == 1 and 0.06 < g < 0.08
+    lab(lambda s, rng, bar: _qbars([x[::12] + [x[-1]] for x in paths] if bar == 60 else paths, "US" if "." not in s else "INDIA", bar),
+        tmp_path / "l.txt", tmp_path / "r.json", lambda *_: None)
+    assert "DECISION" not in (tmp_path / "l.txt").read_text() and set(json.loads((tmp_path / "r.json").read_text())) == {"US", "INDIA"}
+
+
+def test_quick_trader_sells_before_the_close_and_adds_up():
+    from fundforge.quick import RULES, Pot, prepare, step, to_days
+    flat, rise = [[100.0] * 79] * 12, [100 * 1.001 ** i for i in range(79)]
+    hist = lambda i: {"SPY": prepare(to_days(_qbars(flat + [rise[:i + 2]]), "US")), "QQQ": prepare(to_days(_qbars(flat + [[100.0] * (i + 2)]), "US"))}
+    st = {}; pot, rule = Pot("US", st), RULES["breakout of first 30 min"]
+    for i in range(3, 78):
+        px = {"SPY": rise[i + 1], "QQQ": 100.0}; step(pot, rule, hist(i), px, 570 + 5 * (i + 1), "x")
+        assert pot.s["cash"] >= 0
+    tr = pot.s["trades"]
+    assert [t["side"] for t in tr] == ["BUY", "SELL"] and tr[0]["share"] == "SPY" and tr[1]["why"] == "market closing" and not pot.s["share"]
+    assert abs(pot.s["cash"] - 100 - tr[1]["made"]) < 1e-9 and tr[1]["made"] > 5
+    import fundforge.quick as Q, inspect
+    assert "alpaca.markets" not in inspect.getsource(Q) and "kite.trade" not in inspect.getsource(Q)

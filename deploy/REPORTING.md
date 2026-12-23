@@ -130,3 +130,10 @@ the P&L table first.
 - `on` asks first whether Zerodha has said yes IN WRITING, knowing that an AI wrote the code. Needs 3 clean check days
   (reports/zerodha_check.txt, no account, no orders). He logs in only on days it should buy (their login ends at 6 in the morning).
 - Tested only against a pretend Zerodha so far. `practice` runs it on Zerodha's own practice server; he does that login himself.
+
+## 23 Dec, 22:36: "I want the bot selling and buying quick as it analyses the pattern in real time"
+- fundforge/quick.py: quick trader, PRETEND MONEY ONLY (no broker in the file). Looks every minute, acts on finished 5-minute bars, one share
+  at a time, sells everything before the close. US pot $100 (6 shares), India pot Rs 10,000 (6 shares). Report: reports/quick.txt.
+- reports/quick_lab.txt: nine quick rules on past prices after costs (hourly ~2-3 years, 5-minute 60 days); the best 5-minute rule trades live.
+- It may only go to real money after it beats simply holding the fund, after costs, on days it has not seen (luck test 2 or more).
+- US day-trade limit ($25,000 rule) ended 4 June 2026. In India live prices for bots cost Rs 500 a month at Zerodha.

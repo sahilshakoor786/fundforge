@@ -74,6 +74,28 @@ systemctl restart fundforge-events
 # copy the event trader's log lines into the status page
 grep -q "events_log" /usr/local/bin/fundforge-snapshot || \
   sed -i 's#^chown fundforge:fundforge reports/\*.txt#journalctl -u fundforge-events -n 200 --no-pager > reports/events_log.txt 2>/dev/null\nchown fundforge:fundforge reports/*.txt#' /usr/local/bin/fundforge-snapshot
+# Quick trader (pretend money, same-day buying and selling): test the rules once, then trade the best one live.
+cat > /etc/systemd/system/fundforge-quick.service <<UNIT
+[Unit]
+Description=FundForge quick trader (pretend money)
+After=network-online.target
+[Service]
+Type=simple
+User=fundforge
+WorkingDirectory=/opt/fundforge/app
+ExecStart=/usr/bin/python3 fundforge/quick.py run
+Restart=always
+RestartSec=60
+MemoryMax=200M
+Environment=PYTHONUNBUFFERED=1
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+if ! grep -q "quick-lab v1" reports/quick_lab.txt 2>/dev/null && ! pgrep -f "[q]uick.py lab" >/dev/null; then
+  sudo -u fundforge nohup nice -n 10 python3 fundforge/quick.py lab > reports/quick_lab_log.txt 2>&1 &
+fi
+systemctl enable fundforge-quick >/dev/null 2>&1; systemctl restart fundforge-quick
 # Quick one-off: panic-dip study (uses cached prices, about a minute).
 if ! grep -q "dip-study v1" reports/dip_study.txt 2>/dev/null; then
   sudo -u fundforge nohup .venv/bin/python -m fundforge -c config/paper_3day.yaml dip-study > reports/dip_study_log.txt 2>&1 &
