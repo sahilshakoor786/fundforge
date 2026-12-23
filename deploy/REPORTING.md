@@ -137,3 +137,12 @@ the P&L table first.
 - reports/quick_lab.txt: nine quick rules on past prices after costs (hourly ~2-3 years, 5-minute 60 days); the best 5-minute rule trades live.
 - It may only go to real money after it beats simply holding the fund, after costs, on days it has not seen (luck test 2 or more).
 - US day-trade limit ($25,000 rule) ended 4 June 2026. In India live prices for bots cost Rs 500 a month at Zerodha.
+
+## 23 Dec, 22:47: "do some research and improve it, will it work on zerodha?"
+- Published evidence: plain opening breakouts fail after costs in India (Nifty 100, 2021-25: gross Rs 173, costs Rs 2,357) and on newer US data;
+  choosing the BUSIEST shares of the day is what made the US paper's result. Night-only holding of the S&P 500 fund loses its edge to costs.
+- quick.py now runs that second method next to the first: after 5 minutes it finds the shares trading 1.5x+ their usual volume and rising, up to
+  three at a time, with a stop. Tested in reports/quick_lab.txt (v2; ~80 US and ~65 Indian shares, 60 days), live in reports/quick.txt.
+- India day trades now end at 15:09: since 3 Aug 2026 the big shares stop normal trading at 15:15 and Zerodha closes day trades at 15:12 (Rs 59 each).
+- On Zerodha quick trading would need: their written yes, a login every trading morning, live prices (Rs 500 a month on their paid plan), and
+  0.03% brokerage + taxes on every trade. zerodha_pot.py does the fund plan only.

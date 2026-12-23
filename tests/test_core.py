@@ -1597,8 +1597,10 @@ def _qbars(paths, m="US", bar=5, start=(2026, 11, 2)):
     return {"timestamp": ts, "indicators": {"quote": [q]}, "meta": {}}
 
 
-def test_quick_rules_never_look_ahead_and_costs_are_paid(tmp_path):
+def test_quick_rules_never_look_ahead_and_costs_are_paid(tmp_path, monkeypatch):
     import random
+    import fundforge.quick as Q
+    monkeypatch.setattr(Q, "MORE", {"US": ["AAPL", "MSFT", "NVDA"], "INDIA": ["TCS.NS", "M&M.NS"]})
     from fundforge.quick import RULES, day_result, lab, prepare, round_trip, to_days
     rnd = random.Random(3); p, paths = 100.0, []
     for _ in range(40):
@@ -1615,9 +1617,10 @@ def test_quick_rules_never_look_ahead_and_costs_are_paid(tmp_path):
     assert 0.0002 < round_trip("US") < 0.0006 and 0.0010 < round_trip("INDIA") < 0.0018
     up = prepare(to_days(_qbars([[100] * 79] * 10 + [[100 * 1.001 ** i for i in range(79)]]), "US"))[-1]
     g, n = day_result(RULES["breakout of first 30 min"], up, 5, 960, 0); assert n == 1 and 0.06 < g < 0.08
-    lab(lambda s, rng, bar: _qbars([x[::12] + [x[-1]] for x in paths] if bar == 60 else paths, "US" if "." not in s else "INDIA", bar),
+    lab(lambda s, rng, bar=5: _qbars([x[::12] + [x[-1]] for x in paths] if bar == 60 else paths, "US" if "." not in s else "INDIA", bar),
         tmp_path / "l.txt", tmp_path / "r.json", lambda *_: None)
-    assert "DECISION" not in (tmp_path / "l.txt").read_text() and set(json.loads((tmp_path / "r.json").read_text())) == {"US", "INDIA"}
+    assert set(json.loads((tmp_path / "r.json").read_text())) == {"US", "INDIA", "US busiest", "INDIA busiest"}
+    assert "only at night" in (tmp_path / "l.txt").read_text()
 
 
 def test_quick_trader_sells_before_the_close_and_adds_up():
@@ -1633,3 +1636,28 @@ def test_quick_trader_sells_before_the_close_and_adds_up():
     assert abs(pot.s["cash"] - 100 - tr[1]["made"]) < 1e-9 and tr[1]["made"] > 5
     import fundforge.quick as Q, inspect
     assert "alpaca.markets" not in inspect.getsource(Q) and "kite.trade" not in inspect.getsource(Q)
+
+
+def test_busiest_shares_choice_stop_and_money(tmp_path):
+    from fundforge.quick import BUSY, BusyPot, busiest, busy_trade, known, prepare, to_days
+    day = lambda *c: [(570 + 5 * i, c[i], max(c[i], c[i + 1]), min(c[i], c[i + 1]), c[i + 1], 1000) for i in range(len(c) - 1)]
+    calm = {f"2026-11-{d:02d}": day(100, 101, 100, 101, 100) for d in range(2, 20)}
+    usual = known(prepare(calm)); assert usual[0] == 1000 and 0.9 < usual[1] < 1.1
+    assert known(prepare(dict(list(calm.items())[:8]))) is None                                       # too few days: not chosen
+    first = {"A": (100, 102, 99, 101, 5000), "B": (100, 101, 99, 99.5, 9000), "C": (100, 101, 99, 100.5, 1200), "D": (100, 101, 99, 101, 3000)}
+    u = dict.fromkeys("ABCD", usual)
+    assert busiest(first, u, 3, False, False) == ["A", "D"] and busiest(first, u, 1, False, False) == ["A"] and busiest(first, u, 3, True, False) == []
+    up = prepare({"d": day(100, 101, 100.5, 102, 103, 104, 105)})[0]                                 # breaks 101 in bar 3, buys the next open
+    assert abs(busy_trade(up, None, 1.0, 960) - (105 / 102 - 1)) < 1e-9
+    down = prepare({"d": day(100, 101, 100.5, 102, 101.95, 101.5, 106)})[0]
+    assert abs(busy_trade(down, "atr", 1.0, 960) - (101.9 / 102 - 1)) < 1e-9                          # stop 0.1 below, gone before the rise
+    assert busy_trade(prepare({"d": day(100, 101, 100.5, 100.9)})[0], None, 1.0, 960) is None
+    rule = "3 busiest, tight stop"; st = {}; p = BusyPot("US", st); p.choose("d", first, u, rule, True)
+    assert set(st["US busiest"]["watch"]) == {"A", "D"}
+    b = [(570, 100, 102, 99, 101, 5000), (575, 101, 103, 101, 102.5, 100)]
+    p.step(rule, {"A": b, "D": b[:1]}, {"A": 102.6, "D": 101}, 580, "t1"); assert list(p.s["hold"]) == ["A"] and list(p.s["watch"]) == ["D"]
+    assert 33 < p.s["hold"]["A"]["cost"] < 33.4
+    late = [(570, 100, 101, 99, 100.5, 9), (575, 101, 103, 101, 102.5, 9), (580, 102, 103, 101, 102.6, 9)]
+    p.step(rule, {"A": b, "D": late}, {"A": 102.6, "D": 102.6}, 585, "t2"); assert not p.s["watch"] and list(p.s["hold"]) == ["A"]    # an old breakout is not chased
+    p.step(rule, {}, {"A": 102.0}, 590, "t3"); assert not p.s["hold"] and p.s["trades"][-1]["why"] == "stop"
+    assert abs(p.s["cash"] - 100 - p.s["trades"][-1]["made"]) < 1e-9 and p.s["trades"][-1]["made"] < 0
