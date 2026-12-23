@@ -1312,7 +1312,6 @@ def test_tomorrow_in_india_idle_cash_is_used_once_and_nothing_is_sold(tmp_path):
     from fundforge.engine import Engine
     cfg = Config.load("config/paper_3day.yaml", overrides={"data": {"provider": "synthetic"}, "db_path": str(tmp_path / "s.db")})
     cfg.set("markets.NSE.universe", "nse_large")
-    cfg.set("markets.NSE.sweep_min", 500)                       # the rule itself; the live India pot is frozen
     e = Engine(cfg)
     b = e.broker("NSE")
     px = {"NIFTYBEES.NS": 290.45, "JUNIORBEES.NS": 777.08, "GOLDBEES.NS": 101.27, "TCS.NS": 500.0, "INFY.NS": 480.0}
@@ -1341,9 +1340,6 @@ def test_tomorrow_in_india_idle_cash_is_used_once_and_nothing_is_sold(tmp_path):
     e2.store.kv_set("last_rebalance:US", "2026-12-22"); e2.store.kv_set("forced_rebalance:US", "funds-1")
     names = {j for j, _ in e2.due_jobs(datetime(2026, 12, 23, 4, 21, tzinfo=timezone.utc))}
     assert "sweep:NSE" in names and "rebalance:NSE" not in names and "sweep:HK" not in names and "sweep:US" not in names
-    names = {j for j, _ in e2.due_jobs(datetime(2027, 1, 6, 4, 21, tzinfo=timezone.utc))}
-    assert "rebalance:NSE" not in names                              # India is frozen since 23 Dec: no switch on 6 January
-    e2.cfg.set("markets.NSE.force_rebalance_from", "2027-01-06")     # the date rule itself still works
     names = {j for j, _ in e2.due_jobs(datetime(2027, 1, 6, 4, 21, tzinfo=timezone.utc))}
     assert "rebalance:NSE" in names
 

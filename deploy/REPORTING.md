@@ -115,3 +115,10 @@ the P&L table first.
 - Never put real amounts in reports/ (public page). The main engine's own 60-day lock is unchanged.
 - Interactive Brokers (Hong Kong and others): whole shares only by API (error 10243), so not before about Rs 1 lakh. Not built.
 - India: exchange rule on bots written by someone else. Not to be worked around.
+
+## 23 Dec, 22:12: "make it trade in India and other countries as well"
+- India pot switched on again on paper (fund switch on 6 Jan, idle cash into the funds, news money parked). All three markets run.
+- Real money in India: automatic buying through Zerodha's own SIP (Orders > SIP, by amount, UPI autopay), the 3 funds of the India plan.
+  The bot itself may place orders there only if Zerodha confirms in writing that he qualifies for the static-IP route, knowing that an AI
+  wrote the code. No untrue undertaking.
+- Hong Kong and others: one Interactive Brokers account, about Rs 1 lakh for one block of the fund.
