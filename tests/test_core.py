@@ -1617,10 +1617,12 @@ def test_quick_rules_never_look_ahead_and_costs_are_paid(tmp_path, monkeypatch):
     assert 0.0002 < round_trip("US") < 0.0006 and 0.0010 < round_trip("INDIA") < 0.0018
     up = prepare(to_days(_qbars([[100] * 79] * 10 + [[100 * 1.001 ** i for i in range(79)]]), "US"))[-1]
     g, n = day_result(RULES["breakout of first 30 min"], up, 5, 960, 0); assert n == 1 and 0.06 < g < 0.08
-    lab(lambda s, rng, bar=5: _qbars([x[::12] + [x[-1]] for x in paths] if bar == 60 else paths, "US" if "." not in s else "INDIA", bar),
+    minute = [[100 * (1 + 0.0005 * (i % 2)) for i in range(301)]] * 4                                 # up, down, up, down
+    lab(lambda s, rng, bar=5: _qbars(minute if bar == 1 else [x[::12] + [x[-1]] for x in paths] if bar == 60 else paths, "US" if "." not in s else "INDIA", bar),
         tmp_path / "l.txt", tmp_path / "r.json", lambda *_: None)
-    assert set(json.loads((tmp_path / "r.json").read_text())) == {"US", "INDIA", "US busiest", "INDIA busiest"}
-    assert "only at night" in (tmp_path / "l.txt").read_text()
+    assert set(json.loads((tmp_path / "r.json").read_text())) == {"US", "INDIA", "US busiest", "INDIA busiest", "US fast", "INDIA fast"}
+    text = (tmp_path / "l.txt").read_text(); assert "only at night" in text
+    assert json.loads((tmp_path / "r.json").read_text())["US fast"] == "against the last minute" and "150" in text      # it buys every second minute
 
 
 def test_quick_trader_sells_before_the_close_and_adds_up():
@@ -1664,3 +1666,14 @@ def test_busiest_shares_choice_stop_and_money(tmp_path):
     from fundforge.quick import opening
     three = [(555, 100, 103, 99, 102, 0), (560, 102, 104, 101, 103, 50), (565, 103, 105, 98, 104, 70), (570, 104, 106, 104, 105, 9)]
     assert opening(three, "INDIA") == [(555, 100, 105, 98, 104, 120), three[3]] and opening(three[:2], "INDIA") == three[:2]
+
+
+def test_fast_pot_trades_every_minute_and_counts():
+    from fundforge.quick import FAST, Pot, prepare, step, to_days
+    path = [100 * (1 + 0.001 * (i % 2)) for i in range(61)]
+    st = {}; p = Pot("US", st, "US fast")
+    for i in range(1, 60):
+        x = prepare(to_days(_qbars([path[:i + 1]], "US", 1), "US", 1), 1)
+        step(p, FAST["against the last minute"], {"SPY": x}, {"SPY": path[i]}, 570 + i, "t", 1)
+    assert p.s["n"] >= 25 and p.s["n"] == sum(t["side"] == "SELL" for t in p.s["trades"]) and p.s["fees"] == pytest.approx(0.02 * p.s["n"])
+    assert Pot("US", st, "US fast").s["n"] == p.s["n"] and list(st) == ["US fast"]

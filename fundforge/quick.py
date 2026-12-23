@@ -2,6 +2,7 @@
 """The quick trader: looks at live prices every minute, buys and sells the same day, never holds overnight. PRETEND MONEY ONLY.
 
     python3 quick.py lab     test every quick rule on past prices, after costs (reports/quick_lab.txt)
+    python3 quick.py fastlab  the same for trading every minute (reports/quick_fast.txt)
     python3 quick.py run     trade the best one live with pretend money (reports/quick.txt); runs as a service
 
 The test and the live trader use the same code: a rule sees the 5-minute bars that are finished, nothing later, and trades at
@@ -131,6 +132,13 @@ RULES = {"breakout of first 30 min": _orb(30), "breakout of first 60 min": _orb(
          "last half hour": _last, "in at open, out at close": lambda x, i, on, n, bar, close: True}
 
 
+# ---------------------------------------------------------------- the very fast one: may buy or sell every minute
+FAST_SHARES = {"US": ["SPY", "QQQ", "NVDA", "TSLA"], "INDIA": ["RELIANCE.NS", "HDFCBANK.NS", "ICICIBANK.NS", "SBIN.NS"]}
+FAST = {"follow the last minute": lambda x, i, on, n, bar, close: x["c"][i] > x["o"][i],
+        "against the last minute": lambda x, i, on, n, bar, close: x["c"][i] < x["o"][i],
+        "sharp dips, every minute": RULES["buy sharp dips"], "fast trend, every minute": RULES["fast trend 9/21"]}
+
+
 def day_result(rule, x, bar, close, cost):
     """One share, one day: (return before costs, number of round trips). A decision at bar i trades at the open of bar i+1."""
     r, on, n, trips, buy, last = 1.0, False, 0, 0, 0.0, len(x["c"]) - 1
@@ -208,7 +216,7 @@ def _t(xs):
 
 
 def lab(get=fetch, out=Path("reports/quick_lab.txt"), pick=Path("data/quick_rule.json"), wait=time.sleep):
-    L = ["=== quick-lab v3 ===", "Buying and selling within one day, on past prices, after costs. Six shares a market, equal money, no overnight holding.",
+    L = ["=== quick-lab v4 ===", "Buying and selling within one day, on past prices, after costs. Six shares a market, equal money, no overnight holding.",
          "The first 60% of the days is the search, the last 40% is unseen. 'hold' = simply holding the fund day and night.", ""]
     best = {}
     for m, k in MARKETS.items():
@@ -244,10 +252,33 @@ def lab(get=fetch, out=Path("reports/quick_lab.txt"), pick=Path("data/quick_rule
         if best.get(m):
             top = max(best[m])
             L += [f"{m}: the quick trader uses '{top[1]}', the best after costs on 5-minute prices ({top[0] * 250:+.1%} a year). A luck test of 2 or more would be needed to trust it.", ""]
-    busy = lab_busy(get, L, wait)
+    busy = {**lab_busy(get, L, wait), **lab_fast(get, L, wait)}
     pick.parent.mkdir(parents=True, exist_ok=True)
     pick.write_text(json.dumps({**{m: max(v)[1] for m, v in best.items()}, **busy}))
     out.write_text("\n".join(L) + "\n"); print("\n".join(L))
+
+
+def lab_fast(get, L, wait):
+    """Trading every minute, on the last days of 1-minute prices (the site keeps about a week). Returns {'US fast': rule, ...}."""
+    pickd = {}
+    for m, k in MARKETS.items():
+        days, cost, res = [], round_trip(m), []
+        for sh in FAST_SHARES[m]:
+            try: days += [x for d, b in to_days(get(sh, "7d", 1), m, 1).items() if len(b) > 200 for x in prepare({d: b}, 1)]
+            except Exception as e: L.append(f"{sh}: no 1-minute prices ({type(e).__name__})")
+            wait(1.2)
+        if not days: continue
+        z = k["cash"]
+        L += [f"{m}, EVERY MINUTE, 1-minute prices, {len({x['day'] for x in days})} days, one buy and sale costs {cost:.2%}",
+              f"   {'rule':<27}{'trades a day':>13}{'a day before costs':>20}{'costs a day':>13}{'a day after costs':>19}   (on {k['cur']}{z:,.0f})"]
+        for name, rule in FAST.items():
+            r = [day_result(rule, x, 1, k["close"], cost) for x in days]
+            g, n = sum(a for a, _ in r) / len(r), sum(b for _, b in r) / len(r)
+            res.append((g - n * cost, name))
+            L.append(f"   {name:<27}{n:>13.0f}{g * z:>+20,.2f}{n * cost * z:>13,.2f}{(g - n * cost) * z:>+19,.2f}")
+        pickd[m + " fast"] = max(res)[1]
+        L += [f"{m}: the live test uses '{max(res)[1]}'", ""]
+    return pickd
 
 
 def lab_busy(get, L, wait):
@@ -296,9 +327,11 @@ def lab_busy(get, L, wait):
 
 # ---------------------------------------------------------------- live, pretend money
 class Pot:
-    def __init__(s, m, state):
-        s.m, s.k = m, MARKETS[m]
-        s.s = state.setdefault(m, dict(cash=s.k["cash"], share=None, qty=0.0, paid=0.0, held=0, bar=None, trades=[], days={}, bench0=None, fees=0.0))
+    def __init__(s, m, state, name=None):
+        s.m, s.k, s.name = m, MARKETS[m], name or m
+        s.s = state.setdefault(s.name, dict(cash=s.k["cash"], share=None, qty=0.0, paid=0.0, held=0, bar=None, trades=[], days={}, bench0=None, fees=0.0))
+        done = [t for t in s.s["trades"] if t["side"] == "SELL"]
+        s.s.setdefault("n", len(done)); s.s.setdefault("won", sum(t["made"] > 0 for t in done))
 
     def value(s, px): return s.s["cash"] + (s.s["qty"] * px.get(s.s["share"], s.s["paid"]) if s.s["share"] else 0.0)
 
@@ -313,10 +346,11 @@ class Pot:
     def sell(s, px, when, why):
         p = px * (1 - s.k["slip"]); st = s.s; v = st["qty"] * p; f = fee(s.m, "SELL", v)
         st["trades"].append(dict(t=when, side="SELL", share=st["share"], qty=st["qty"], px=p, made=v - f - st["cost"], why=why))
+        st["n"] += 1; st["won"] += v - f > st["cost"]; st["trades"] = st["trades"][-200:]
         st.update(cash=st["cash"] + v - f, share=None, qty=0.0, held=0, fees=st["fees"] + f)
 
 
-def step(pot, rule, hist, px, now_min, when):
+def step(pot, rule, hist, px, now_min, when, bar=5):
     """One look at one market. hist {share: prepared days, the last one is today}, px {share: price now}."""
     k, st = pot.k, pot.s
     if now_min >= k["close"] - 6:
@@ -329,7 +363,7 @@ def step(pot, rule, hist, px, now_min, when):
         key = f"{x['day']} {x['mi'][i]}"
         mine = st["share"] == s
         if mine and st["bar"] != key: st["held"] += 1; st["bar"] = key
-        if rule(x, i, mine, st["held"], 5, k["close"]): want[s] = x["c"][i] / x["o"][0] - 1
+        if rule(x, i, mine, st["held"], bar, k["close"]): want[s] = x["c"][i] / x["o"][0] - 1
         elif mine:
             pot.sell(px[s], when, "signal ended")
             st["skip"] = [s, key]                                            # not back in on the same bar
@@ -388,9 +422,9 @@ def report_busy(p, px, rule):
 def report(pots, last, rules, out, busy=None):
     L = ["=== quick trader: pretend money, sells everything before the close ===", f"updated {datetime.now(ZoneInfo('Asia/Kolkata')):%d %b %H:%M} IST", ""]
     for m, p in pots.items():
-        st, cur, px = p.s, p.k["cur"], last.get(m, {})
-        v, z = p.value(px), p.k["cash"]; done = [t for t in st["trades"] if t["side"] == "SELL"]
-        L.append(f"{m}: {cur}{v:,.2f} (started {cur}{z:,.2f}, {v - z:+,.2f}); {len(done)} finished trades, {sum(t['made'] > 0 for t in done)} made money, fees {cur}{st['fees']:,.2f}")
+        st, cur, px = p.s, p.k["cur"], last.get(p.m, {})
+        v, z = p.value(px), p.k["cash"]
+        L.append(f"{m}: {cur}{v:,.2f} (started {cur}{z:,.2f}, {v - z:+,.2f}); {st['n']} finished trades, {st['won']} made money, fees {cur}{st['fees']:,.2f}")
         if st["bench0"] and p.k["bench"] in px: L.append(f"   just holding {p.k['bench']} since the start: {z * (px[p.k['bench']] / st['bench0'] - 1):+,.2f}")
         L.append(f"   rule: {rules.get(m)}; now: " + (f"holds {st['qty']:g} {st['share']} bought at {st['paid']:,.2f}" if st["share"] else "in cash"))
         L += [f"   {t['t']}  {t['side']:<4} {t['qty']:g} {t['share']} at {t['px']:,.2f}" + (f"  made {t['made']:+,.2f}  ({t['why']})" if "made" in t else "") for t in st["trades"][-12:]]
@@ -435,12 +469,27 @@ def busy_look(p, rule, memo, day, mi, last, when):
     p.step(rule, bars, px, mi, when)
 
 
+def fast_look(p, rule, day, mi, last, when):
+    """One look for the every-minute pot."""
+    hist, px, m = {}, {}, p.m
+    for s in FAST_SHARES[m]:
+        r = fetch(s, "1d", 1); t = to_days(r, m, 1, upto=time.time()).get(day)
+        if time.time() - r["meta"]["regularMarketTime"] > 180 or not t: continue
+        px[s] = float(r["meta"]["regularMarketPrice"]); hist[s] = prepare({day: t}, 1); time.sleep(0.2)
+    if not px: return
+    last[m] = {**last.get(m, {}), **px}
+    if not p.s["bench0"] and p.k["bench"] in last[m]: p.s["bench0"] = last[m][p.k["bench"]]
+    step(p, rule, hist, px, mi, when, 1)
+
+
 def run(home=Path("data"), out=Path("reports/quick.txt")):
     f, pick = home / "quick.json", home / "quick_rule.json"
     while not pick.exists(): time.sleep(20)
     rules = json.loads(pick.read_text()); state = json.loads(f.read_text()) if f.exists() else {}
     pots, old, last = {m: Pot(m, state) for m in MARKETS if m in rules}, {}, {}
     busy, memo = {m: BusyPot(m, state) for m in MARKETS if m + " busiest" in rules}, {m: {} for m in MARKETS}
+    fast = {m: Pot(m, state, m + " fast") for m in MARKETS if m + " fast" in rules}
+    show = {**pots, **{p.name: p for p in fast.values()}}
     while True:
         start, on = time.time(), False
         for m, p in pots.items():
@@ -450,6 +499,7 @@ def run(home=Path("data"), out=Path("reports/quick.txt")):
             try:
                 if m in busy: busy_look(busy[m], rules[m + " busiest"], memo[m], day, mi, last, when)
                 if mi < k["open"] + 5: continue
+                if m in fast: fast_look(fast[m], FAST[rules[m + " fast"]], day, mi, last, when)
                 if old.get(m, ("",))[0] != day:                              # once a day: the past weeks
                     old[m] = (day, {s: {d: b for d, b in to_days(fetch(s, "1mo"), m).items() if d < day} for s in k["shares"]})
                 hist, px = {}, {}
@@ -466,10 +516,18 @@ def run(home=Path("data"), out=Path("reports/quick.txt")):
                 print(f"{m}: price site said {e.code}", flush=True); time.sleep(900 if e.code == 429 else 60)
             except Exception as e:
                 print(f"{m}: {type(e).__name__}: {str(e)[:150]}", flush=True); time.sleep(30)
-            f.write_text(json.dumps(state)); report(pots, last, rules, out, busy)
-        if not out.exists(): report(pots, last, rules, out, busy)
+            f.write_text(json.dumps(state)); report(show, last, rules, out, busy)
+        if not out.exists(): report(show, last, rules, out, busy)
         time.sleep(max(5, 60 - (time.time() - start)) if on else 60)
 
 
+def fastlab(get=fetch, out=Path("reports/quick_fast.txt"), pick=Path("data/quick_rule.json"), wait=time.sleep):
+    """Only the every-minute test (seconds, not minutes); adds its rule to the others."""
+    L = ["=== fast-lab v1 ===", "What happens to the money when the bot may buy or sell every minute, all day, on real past prices.", ""]
+    new = lab_fast(get, L, wait); old = json.loads(pick.read_text()) if pick.exists() else {}
+    if new: pick.write_text(json.dumps({**old, **new}))
+    out.write_text("\n".join(L) + "\n"); print("\n".join(L))
+
+
 if __name__ == "__main__":
-    lab() if sys.argv[1:] == ["lab"] else run()
+    {"lab": lab, "fastlab": fastlab}.get((sys.argv + [""])[1], run)()

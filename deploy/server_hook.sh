@@ -92,10 +92,11 @@ Environment=PYTHONUNBUFFERED=1
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-if ! grep -q "quick-lab v3" reports/quick_lab.txt 2>/dev/null && ! pgrep -f "[q]uick.py lab" >/dev/null; then
+if ! grep -q "quick-lab v[34]" reports/quick_lab.txt 2>/dev/null && ! pgrep -f "[q]uick.py lab" >/dev/null; then
   cp reports/quick_lab.txt reports/quick_lab_v1.txt 2>/dev/null
   sudo -u fundforge nohup nice -n 10 bash -c 'python3 fundforge/quick.py lab; pkill -f "[q]uick.py run"' > reports/quick_lab_log.txt 2>&1 &
 fi
+grep -q "fast-lab v1" reports/quick_fast.txt 2>/dev/null || sudo -u fundforge timeout 120 python3 fundforge/quick.py fastlab > reports/quick_fast_log.txt 2>&1
 systemctl enable fundforge-quick >/dev/null 2>&1; systemctl restart fundforge-quick
 # Quick one-off: panic-dip study (uses cached prices, about a minute).
 if ! grep -q "dip-study v1" reports/dip_study.txt 2>/dev/null; then

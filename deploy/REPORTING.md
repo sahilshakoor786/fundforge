@@ -146,3 +146,8 @@ the P&L table first.
 - India day trades now end at 15:09: since 3 Aug 2026 the big shares stop normal trading at 15:15 and Zerodha closes day trades at 15:12 (Rs 59 each).
 - On Zerodha quick trading would need: their written yes, a login every trading morning, live prices (Rs 500 a month on their paid plan), and
   0.03% brokerage + taxes on every trade. zerodha_pot.py does the fund plan only.
+
+## 23 Dec, 23:17: "it should do like a lot, like high frequency trading"
+- Third quick method, pretend money: may buy or sell every minute on 1-minute prices (4 US, 4 Indian shares). Test: reports/quick_fast.txt.
+- Real high-frequency trading is not possible from this server: free prices come seconds late, one look a minute, retail fees per trade.
+- Never offer the every-minute method for real money unless it earns after costs in the live test.
