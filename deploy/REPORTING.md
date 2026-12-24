@@ -171,3 +171,13 @@ Decision: real money stays with the fund plan; the quick traders stay on pretend
   against 12.7% for the index. The 15.8% figure is for a four-fund mix with the Nasdaq fund and must not be quoted for the plan.
 - India momentum side test shows -9.2% since 22 Dec only because of a missed Bosch split: do not quote it.
 - News pot US, 23 Dec close: $200.17. It sold Walmart, Nvidia and Goldman; Broadcom was bought in the afternoon and is still held.
+
+## 24 Dec, evening: daily report goes on, and a clock mistake
+- Sahil expects a report EVERY trading day, also after the 3-day run. Send it ~16:25 India time, Mon-Fri when NSE is open (closed 25 Dec).
+  The final 3-day report never went out: its timer had been switched off by the app on 23 Dec, and nobody noticed. Check that the next one is set.
+- Always include the quick traders (reports/quick.txt) as a note; they are not in the email's total.
+- The server clock is India time, but four timed lines in deploy/server_hook.sh still had UTC hours. So the IPO desk looked at 9:10 and 10:35 am
+  instead of 2:40 and 4:05 pm (its two SKIPs of 24 Dec do not count, now "MISSED"), the Zerodha check never ran in market hours, and the switched-on
+  real pots would have looked at the wrong hours. Fixed, with a test (test_server_timetable_is_in_india_time).
+- Zerodha check days start again: 28, 29, 30 Dec at the earliest.
+- News pot: its closing value now waits 20 minutes for the final price. On 24 Dec the India news pot was 9,932.18, not 9,942.41.

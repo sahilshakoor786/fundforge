@@ -11,14 +11,17 @@ if ! swapon --show 2>/dev/null | grep -q /swapfile; then
 fi
 { swapon --show; free -m; } > reports/memory.txt 2>&1
 # Check for code updates every 5 minutes (was 15).
+# All times are INDIA time (the server clock is set to Asia/Kolkata). On 24 Dec four lines still had UTC hours.
+timedatectl set-timezone Asia/Kolkata 2>/dev/null
 cat > /etc/cron.d/fundforge <<'CRON'
 */10 * * * * root /usr/local/bin/fundforge-snapshot
 */5 * * * * root /usr/local/bin/fundforge-update
 30 10 * * 0 root pgrep -f "[m] fundforge -c config/paper_3day.yaml news-model" >/dev/null || { cd /opt/fundforge/app && sudo -u fundforge .venv/bin/python -m fundforge -c config/paper_3day.yaml news-model --months 1 > reports/news_model_weekly_log.txt 2>&1; }
-10 9 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk --early > reports/ipo_desk_early.txt 2>&1
-35 10 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk > reports/ipo_desk_log.txt 2>&1
-12 14-20 * * 1-5 fundforge /usr/local/bin/fundforge-foreign >/dev/null 2>&1
-47 4,6,8 * * 1-5 fundforge cd /opt/fundforge/app && python3 fundforge/zerodha_pot.py check >/dev/null 2>&1
+40 14 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk --early > reports/ipo_desk_early.txt 2>&1
+5 16 * * 1-5 fundforge cd /opt/fundforge/app && .venv/bin/python -m fundforge -c config/paper_3day.yaml ipo-desk > reports/ipo_desk_log.txt 2>&1
+12 19-23 * * 1-5 fundforge /usr/local/bin/fundforge-foreign >/dev/null 2>&1
+12 0-2 * * 2-6 fundforge /usr/local/bin/fundforge-foreign >/dev/null 2>&1
+17 10,12,14 * * 1-5 fundforge cd /opt/fundforge/app && python3 fundforge/zerodha_pot.py check >/dev/null 2>&1
 CRON
 # Real money switched on: new code comes in only when Sahil types fundforge-update himself.
 [ -f /etc/fundforge/updates.off ] && sed -i '/fundforge-update/d' /etc/cron.d/fundforge

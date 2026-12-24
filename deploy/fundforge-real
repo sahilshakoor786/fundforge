@@ -32,5 +32,5 @@ echo "$L" > "$HOME_/limit"; rm -f "$HOME_/OFF"; chmod 700 "$HOME_"
 [ -n "$R" ] || { chown root:ffreal "$ETC/real.env"; chown -R ffreal:ffreal "$HOME_"; chmod 755 "$ETC"; }
 # From now on new code reaches this server only when Sahil types  fundforge-update  himself.
 touch "$ETC/updates.off"; sed -i '/fundforge-update/d' "$R/etc/cron.d/fundforge" 2>/dev/null
-echo '22 14-20 * * 1-5 ffreal /usr/bin/python3 /opt/fundforge-real/us_pot.py real >/dev/null 2>&1' > "$R/etc/cron.d/fundforge-real"
+printf '%s\n' '22 19-23 * * 1-5 ffreal /usr/bin/python3 /opt/fundforge-real/us_pot.py real >/dev/null 2>&1' '22 0-2 * * 2-6 ffreal /usr/bin/python3 /opt/fundforge-real/us_pot.py real >/dev/null 2>&1' > "$R/etc/cron.d/fundforge-real"
 echo "ON. Limit \$$L. It buys at the next look while the US market is open. To stop it:  fundforge-real off"

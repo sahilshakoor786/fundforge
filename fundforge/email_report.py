@@ -221,7 +221,7 @@ def _news_rows(news: list[dict], latest: str | None = None) -> str:
 <tr><td style='padding:0 0 14px 0'>
  <table width='100%' cellpadding='0' cellspacing='0' style='background:#fff;border:1px solid {LINE};border-radius:10px'>
   <tr><td style='padding:14px 16px 6px 16px;font-size:15px;font-weight:600;color:{INK}'>News trader
-   <span style='font-weight:400;font-size:12px;color:{GREY}'> · separate pot, buys on good-news events</span></td></tr>
+   <span style='font-weight:400;font-size:12px;color:{GREY}'> · separate pot, idle money waits in the index fund</span></td></tr>
   <tr><td style='padding:0 16px 12px 16px'>
    <table width='100%' cellpadding='0' cellspacing='0' style='font-size:13px;color:{INK}'>
     <tr><td style='font-size:11px;color:{GREY}'>MARKET</td><td align='right' style='font-size:11px;color:{GREY}'>VALUE</td>

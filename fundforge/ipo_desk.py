@@ -123,6 +123,9 @@ def run(store, pages, today: date, open_now: bool = True, seen: list[dict] = (),
     desk = store.kv_get("ipo_desk") or {"since": today.isoformat(), "apps": []}
     apps, notes, left = desk["apps"], [], 7
     by_hand(apps, list(seen), today)
+    for a in apps:                                             # 24 Dec: read at 10:35 am because of a wrong clock setting
+        if a["closes"] == "2026-12-24" and a["decision"] == "SKIP":
+            a.update(decision="MISSED", why="read in the morning by mistake, before the big funds bid; does not count")
     try:
         page = pages.get("/mainboard-ipos")
         listed = {r["slug"]: r for r in parse_list(page) if r["listed"].date() <= today}
@@ -213,6 +216,7 @@ def cmd_ipo_desk(cfg, args) -> None:
     now = datetime.now(ZoneInfo("Asia/Kolkata"))
     f = Path("config/ipo_seen.json")
     seen = json.loads(f.read_text())["ipos"] if f.exists() else []
-    txt = run(Engine(cfg).store, Pages(Path("data/ipo")), now.date(), open_now=now.hour < 17, seen=seen, early=args.early)
+    txt = run(Engine(cfg).store, Pages(Path("data/ipo")), now.date(), open_now=now.hour < 17, seen=seen,
+              early=args.early or now.hour < 15)     # big funds bid in the last hours: never a final SKIP before 3 pm
     Path(args.out).write_text(txt)
     print(txt)

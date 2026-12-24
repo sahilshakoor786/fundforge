@@ -1691,3 +1691,26 @@ def test_why_lab_finds_a_planted_gap_pattern_and_nothing_in_noise():
     L = []; holding(o, c, el, "US", L); assert abs(float(next(x for x in L if x.strip().startswith("1 week")).split("%")[1])) < .3
     L = []; exits(o, np.maximum(o, c) * 1.002, np.minimum(o, c) * .998, c, el, "US", L); assert "stop at -2%" in "".join(L) and "failed" not in "".join(L)
     assert cost("NSE", False, 3333) > cost("NSE", False, 33333) > cost("NSE", True, 33333) > cost("US", True, 100) > 0
+
+
+def test_server_timetable_is_in_india_time():
+    """The server clock is India time. Each timed check must fall inside the hours it is meant for."""
+    import re
+    from pathlib import Path
+    hook = Path("deploy/server_hook.sh").read_text()
+
+    def hours(pattern, text):
+        out = []
+        for mi, hrs in re.findall(r"(?m)(?:^|')(\d+) ([\d,-]+) \* \* [\d,-]+ \w+ [^\n]*?" + pattern, text):
+            for part in hrs.split(","):
+                a, _, b = part.partition("-")
+                out += [h + int(mi) / 60 for h in range(int(a), int(b or a) + 1)]
+        return out
+    early, final = hours(r"ipo-desk --early", hook), hours(r"ipo-desk > ", hook)
+    assert len(early) == 1 and 14 <= early[0] < 15 and len(final) == 1 and 16 <= final[0] < 17
+    for t in hours(r"zerodha_pot.py check", hook) + hours(r"zerodha_pot.py real", Path("deploy/fundforge-zerodha").read_text()):
+        assert 9 + 25 / 60 <= t <= 15 + 10 / 60
+    for text, pat in ((hook, "fundforge-foreign"), (Path("deploy/fundforge-real").read_text(), "us_pot.py real")):
+        t = hours(pat, text)
+        assert any(20 < x < 24 for x in t) and any(x < 2 for x in t) and not any(3 < x < 19 for x in t)
+    assert "set-timezone Asia/Kolkata" in hook

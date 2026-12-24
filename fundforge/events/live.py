@@ -582,7 +582,9 @@ class EventTrader:
                     log.exception("parking idle money failed (%s)", m)
             if self._session_open(m) and self._minutes_to_close(m) <= 20:
                 self.exits(m)
-            if (not self._session_open(m)) and mk.is_trading_day(mk.now().date()) and mk.now().time() > mk.close \
+            now = mk.now()       # 20 minutes after the close, like the main bot: the final price comes late
+            late = (now.hour * 60 + now.minute) - (mk.close.hour * 60 + mk.close.minute) >= 20
+            if (not self._session_open(m)) and mk.is_trading_day(now.date()) and late \
                     and self._kv(f"marked:{m}") != day:
                 self.mark(m)
                 self.store.kv_set(f"marked:{m}", day)

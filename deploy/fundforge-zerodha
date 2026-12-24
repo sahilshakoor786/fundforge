@@ -42,5 +42,5 @@ mkdir -p "$HOME_" "$ETC" "$CODE"; install -m 755 "$APP/fundforge/zerodha_pot.py"
 echo "$L" > "$HOME_/limit"; rm -f "$HOME_/OFF" "$HOME_/token"; chmod 700 "$HOME_"
 [ -n "$R" ] || { chown root:ffreal "$ETC/zerodha.env"; chown -R ffreal:ffreal "$HOME_"; }
 touch "$ETC/updates.off"; sed -i '/fundforge-update/d' "$R/etc/cron.d/fundforge" 2>/dev/null
-echo '22 4-9 * * 1-5 ffreal /usr/bin/python3 /opt/fundforge-real/zerodha_pot.py real >/dev/null 2>&1' > "$R/etc/cron.d/fundforge-zerodha"
+echo '52 9-14 * * 1-5 ffreal /usr/bin/python3 /opt/fundforge-real/zerodha_pot.py real >/dev/null 2>&1' > "$R/etc/cron.d/fundforge-zerodha"
 echo "ON. Limit Rs $L. On a day it should buy, type:  fundforge-zerodha login      To stop it:  fundforge-zerodha off"
