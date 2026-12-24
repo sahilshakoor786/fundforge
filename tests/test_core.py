@@ -350,7 +350,7 @@ def test_event_trader_records_news_and_trades_only_with_a_passed_model(tmp_path,
     heads[0] = dict(heads[0], url="u2")
     tr.step()                                        # no passed model -> record only, no trade
     assert tr.store.query_df("SELECT COUNT(*) n FROM news_live")["n"].iloc[0] >= 2
-    assert not tr.brokers["NSE"].positions()
+    assert "TITAGARH.NS" not in tr.brokers["NSE"].positions()   # idle money may wait in the index fund
     monkeypatch.setattr(EventTrader, "predict", lambda self, m, t, titles: (0.01, 0.03))
     heads[0] = dict(heads[0], url="u3", title="Titagarh Rail wins another big order")
     tr.step()

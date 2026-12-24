@@ -165,3 +165,9 @@ projects, 5 video transcripts. Tests: reports/why_lab.txt and reports/why_check.
   flatters it and Rs 10,000 is too small for it.
 - Monthly switching (Nifty/gold/cash): 10.4-14.0% a year by setting, against 11.9% for the 3-fund mix: no change.
 Decision: real money stays with the fund plan; the quick traders stay on pretend money.
+
+## 24 Dec, 07:50: corrections found while writing the full export
+- The India plan holds THREE funds (NIFTY 50, Next 50, gold). Its tested result is 13.1% a year, worst fall -22.0% (reports/fund_lab.txt, "mix without MON100"),
+  against 12.7% for the index. The 15.8% figure is for a four-fund mix with the Nasdaq fund and must not be quoted for the plan.
+- India momentum side test shows -9.2% since 22 Dec only because of a missed Bosch split: do not quote it.
+- News pot US, 23 Dec close: $200.17. It sold Walmart, Nvidia and Goldman; Broadcom was bought in the afternoon and is still held.
