@@ -181,3 +181,10 @@ Decision: real money stays with the fund plan; the quick traders stay on pretend
   real pots would have looked at the wrong hours. Fixed, with a test (test_server_timetable_is_in_india_time).
 - Zerodha check days start again: 28, 29, 30 Dec at the earliest.
 - News pot: its closing value now waits 20 minutes for the final price. On 24 Dec the India news pot was 9,932.18, not 9,942.41.
+
+## 27 Dec: "Xerox went up, you should have told me"
+- True: the bot only followed 52 large US companies (price over $5, $50 million traded a day). Xerox (XRX) was not among them.
+  16 Dec $0.55 -> 24 Dec $1.31 (2.4 times, not 5). It stood at $3.42 on 18 Sep.
+- New: fundforge/movers.py, watch only. After each close it looks at the most traded and fastest rising shares of the whole US and Indian market.
+  reports/movers.txt lists the take-offs and what buying at the listed close would have made since. reports/movers_test.txt: 11 years of such cases.
+- In every daily report: one line per market with the 2-3 biggest movers (name, from, to, days), and how the older listed ones did. Say "not a tip".
