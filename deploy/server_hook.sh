@@ -22,6 +22,8 @@ cat > /etc/cron.d/fundforge <<'CRON'
 12 19-23 * * 1-5 fundforge /usr/local/bin/fundforge-foreign >/dev/null 2>&1
 12 0-2 * * 2-6 fundforge /usr/local/bin/fundforge-foreign >/dev/null 2>&1
 17 10,12,14 * * 1-5 fundforge cd /opt/fundforge/app && python3 fundforge/zerodha_pot.py check >/dev/null 2>&1
+50 15 * * 1-5 fundforge cd /opt/fundforge/app && nice -n 15 .venv/bin/python -m fundforge -c config/paper_3day.yaml movers > reports/movers_log.txt 2>&1
+45 6 * * 2-6 fundforge cd /opt/fundforge/app && nice -n 15 .venv/bin/python -m fundforge -c config/paper_3day.yaml movers > reports/movers_log.txt 2>&1
 CRON
 # Real money switched on: new code comes in only when Sahil types fundforge-update himself.
 [ -f /etc/fundforge/updates.off ] && sed -i '/fundforge-update/d' /etc/cron.d/fundforge
@@ -184,6 +186,13 @@ if [ ! -f reports/diag_funds.txt ]; then
 for t in ['NIFTYBEES.NS','JUNIORBEES.NS','GOLDBEES.NS']:
     print(t); print(y.download(t, period='12d', auto_adjust=True, progress=False)['Close'].tail(8)); print(y.download(t, period='1d', interval='1m', auto_adjust=True, progress=False)['Close'].tail(2))"
   } > reports/diag_funds.txt 2>&1
+fi
+# Movers: shares that suddenly took off, whole market, watch only (by cron after each close; first run right away), and its one-time test.
+if ! grep -q "looked at" reports/movers.txt 2>/dev/null || [ fundforge/movers.py -nt reports/movers.txt ]; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG movers > reports/movers_log.txt 2>&1 &
+fi
+if ! grep -q "^done" reports/movers_test.txt 2>/dev/null && ! pgrep -f "[m]overs-test" >/dev/null; then
+  sudo -u fundforge nohup nice -n 15 $PY -m fundforge -c $CFG movers-test > reports/movers_test_log.txt 2>&1 &
 fi
 # Where the money went so far (uses saved orders only, no orders placed).
 sudo -u fundforge timeout 60 $PY -m fundforge -c $CFG why > reports/why.txt 2>&1

@@ -1714,3 +1714,28 @@ def test_server_timetable_is_in_india_time():
         t = hours(pat, text)
         assert any(20 < x < 24 for x in t) and any(x < 2 for x in t) and not any(3 < x < 19 for x in t)
     assert "set-timezone Asia/Kolkata" in hook
+
+
+def test_movers_lists_a_take_off_once_and_never_buys():
+    """The Xerox case of 16-24 Dec 2026 (real prices) must be listed; quiet shares, thin shares and JSW must not."""
+    from datetime import datetime
+    from fundforge import movers as M
+    idx = pd.bdate_range(end="2026-12-24", periods=40)
+    xc = [.80] * 33 + [.55, .7199, .75, 1.07, 1.25, 1.165, 1.31]
+    xv = [9e6] * 33 + [12.2e6, 15.6e6, 12.5e6, 37.8e6, 76.3e6, 42e6, 44e6]
+
+    def bars(c, v): return pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": v}, index=idx)
+    px = {"XRX": bars(xc, xv), "QUIET": bars([10.0] * 40, [1e6] * 40), "THIN": bars(xc, [x / 1e4 for x in xv]), "LOWVOL": bars(xc, [5e7] * 40), "JSWX": bars(xc, xv)}
+    book, names = [], {k: k for k in px}
+    assert [b["ticker"] for b in M.update("US", book, names, px, news=lambda n, m: "paper is back")] == ["XRX"]
+    assert abs(book[0]["rise"] - (1.31 / .7199 - 1)) < 1e-9 and book[0]["busy"] > 8
+    assert M.update("US", book, names, px, news=lambda n, m: "") == []                      # listed once, not every day
+    later = {"XRX": pd.concat([px["XRX"], pd.DataFrame({"open": .9, "high": 1.0, "low": .8, "close": .9, "volume": 1e7}, index=[pd.Timestamp("2026-12-28")])])}
+    M.update("US", book, {}, later)
+    assert book[0]["now"] == .9
+    txt = M.render(book, [], datetime(2026, 12, 28))
+    assert "XRX" in txt and "India: none so far" in txt and "paper is back" in txt
+    src = open("fundforge/movers.py").read()
+    assert ".place(" not in src and "broker" not in src.lower()
+    c = np.array(xc)[:, None] * np.ones((1, 2)); v = np.array(xv)[:, None] * np.array([[1, 1e-6]])
+    assert [s for _, s in M.cases(c, c, v, .40, 5e6)] == [0]

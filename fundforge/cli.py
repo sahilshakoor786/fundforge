@@ -206,6 +206,10 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="reports/fund_lab.txt")
     p = sub.add_parser("world-lab", help="hunt for timing and switching patterns in 22 countries' markets")
     p.add_argument("--out", default="reports/world_lab.txt")
+    p = sub.add_parser("movers", help="watch only: shares anywhere in the US and India that suddenly took off")
+    p.add_argument("--out", default="reports/movers.txt")
+    p = sub.add_parser("movers-test", help="does buying shares that just took off pay? 11 years of prices")
+    p.add_argument("--out", default="reports/movers_test.txt")
     p = sub.add_parser("why-lab", help="why do traders and bots lose? eight questions put to real prices")
     p.add_argument("--out", default="reports/why_lab.txt")
     p = sub.add_parser("why-check", help="second look at the best leads of why-lab")
@@ -284,6 +288,12 @@ def main(argv=None) -> None:
     if args.cmd == "world-lab":
         from .backtest.world_lab import cmd_world_lab
         return cmd_world_lab(cfg, args)
+    if args.cmd == "movers":
+        from .movers import cmd_movers
+        return cmd_movers(cfg, args)
+    if args.cmd == "movers-test":
+        from .movers import cmd_movers_test
+        return cmd_movers_test(cfg, args)
     if args.cmd == "why-lab":
         from .backtest.why_lab import cmd_why_lab
         return cmd_why_lab(cfg, args)
