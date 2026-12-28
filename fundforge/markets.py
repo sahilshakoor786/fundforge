@@ -61,9 +61,18 @@ class Market:
                 return True
         return True
 
+    def close_on(self, d: date) -> time:
+        """Closing time on that day: earlier than usual on half days (US 24 Dec: 1 pm, Hong Kong 24 and 31 Dec: noon)."""
+        cal = _exchange_calendar(self.calendar_code) if self.calendar_code else None
+        try:
+            t = cal.session_close(pd.Timestamp(d)).tz_convert(self.tz).time()
+            return t if self.open < t < self.close else self.close
+        except Exception:
+            return self.close
+
     def is_open(self, now: datetime | None = None) -> bool:
         now = (now or self.now()).astimezone(self.tz)
-        return self.is_trading_day(now.date()) and self.open <= now.time() < self.close
+        return self.is_trading_day(now.date()) and self.open <= now.time() < self.close_on(now.date())
 
     def local_dt(self, d: date, t: time) -> datetime:
         return datetime.combine(d, t, tzinfo=self.tz)
@@ -72,7 +81,7 @@ class Market:
         """Most recent trading date whose close has passed."""
         now = (now or self.now()).astimezone(self.tz)
         d = now.date()
-        if not (self.is_trading_day(d) and now.time() >= self.close):
+        if not (self.is_trading_day(d) and now.time() >= self.close_on(d)):
             d -= timedelta(days=1)
         while not self.is_trading_day(d):
             d -= timedelta(days=1)

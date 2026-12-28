@@ -188,3 +188,11 @@ Decision: real money stays with the fund plan; the quick traders stay on pretend
 - New: fundforge/movers.py, watch only. After each close it looks at the most traded and fastest rising shares of the whole US and Indian market.
   reports/movers.txt lists the take-offs and what buying at the listed close would have made since. reports/movers_test.txt: 11 years of such cases.
 - In every daily report: one line per market with the 2-3 biggest movers (name, from, to, days), and how the older listed ones did. Say "not a tip".
+
+## 28 Dec: half days, and a needless sale
+- US markets closed at 1 pm New York time on 24 Dec (11:30 pm in India). The bot did not know: two US quick pots kept an S&P 500 fund over the
+  weekend, and the news pot "sold" Broadcom hours after the close. Fixed: markets.Market.close_on(day), quick.close_today. Next half day: Hong Kong, 31 Dec, noon.
+- Hong Kong news pot: sold its fund to pay for SMIC (0981.HK, -15% in 5 days, panic-dip rule), whose smallest block was too dear, then bought the fund
+  back: HK$22 lost. Fixed: it checks the block price first.
+- News pot closing values now use the official closing price. Hong Kong on 24 Dec was 10,214.13, not 10,244.13 (corrected by the ledger check).
+- Do not push code while a market that holds quick positions is open unless needed: every push restarts the traders.

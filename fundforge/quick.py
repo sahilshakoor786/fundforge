@@ -62,7 +62,7 @@ def to_days(res, m, bar=5, upto=None):
     for i, ts in enumerate(res.get("timestamp") or []):
         o, h, lo, c, v = (q[k][i] for k in ("open", "high", "low", "close", "volume"))
         t = datetime.fromtimestamp(ts, tz); mi = t.hour * 60 + t.minute
-        if None in (o, h, lo, c) or ts % 60 or (mi - MARKETS[m]["open"]) % bar or not MARKETS[m]["open"] <= mi < MARKETS[m]["close"]:
+        if None in (o, h, lo, c) or ts % 60 or (mi - MARKETS[m]["open"]) % bar or not MARKETS[m]["open"] <= mi < MARKETS[m].get("full", MARKETS[m]["close"]):
             continue
         if upto and ts + bar * 60 > upto:
             continue
@@ -482,6 +482,14 @@ def fast_look(p, rule, day, mi, last, when):
     step(p, rule, hist, px, mi, when, 1)
 
 
+def close_today(m, d):
+    """Minute of the day when that market closes on day d. US half days end at 1 pm: 3 July, the day after Thanksgiving, 24 December.
+    (No calendar package here: this program runs on plain Python.) India: 15:15 by its own rule."""
+    k = MARKETS[m]; full = k.get("full", k["close"])
+    half = (d.month, d.day) in ((7, 3), (12, 24)) and d.weekday() < 4 or d.month == 11 and d.weekday() == 4 and 23 <= d.day <= 29
+    return min(full, 780) if m == "US" and half else full
+
+
 def run(home=Path("data"), out=Path("reports/quick.txt")):
     f, pick = home / "quick.json", home / "quick_rule.json"
     while not pick.exists(): time.sleep(20)
@@ -494,6 +502,7 @@ def run(home=Path("data"), out=Path("reports/quick.txt")):
         start, on = time.time(), False
         for m, p in pots.items():
             k = p.k; now = datetime.now(ZoneInfo(k["tz"])); mi = now.hour * 60 + now.minute; day = f"{now:%F}"
+            k.setdefault("full", k["close"]); k["close"] = close_today(m, now.date())
             if now.weekday() > 4 or not k["open"] - 25 <= mi < k["close"]: continue
             on, when = True, f"{datetime.now(ZoneInfo('Asia/Kolkata')):%d %b %H:%M}"
             try:

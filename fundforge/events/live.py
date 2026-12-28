@@ -134,12 +134,13 @@ class EventTrader:
     def _session_open(self, m: str) -> bool:
         mk = self.markets[m]
         now = mk.now()
-        return mk.is_trading_day(now.date()) and mk.open <= now.time() < mk.close
+        return mk.is_trading_day(now.date()) and mk.open <= now.time() < mk.close_on(now.date())
 
     def _minutes_to_close(self, m: str) -> float:
         mk = self.markets[m]
         now = mk.now()
-        close = now.replace(hour=mk.close.hour, minute=mk.close.minute, second=0, microsecond=0)
+        c = mk.close_on(now.date())
+        close = now.replace(hour=c.hour, minute=c.minute, second=0, microsecond=0)
         return (close - now).total_seconds() / 60
 
     def _minutes_since_open(self, m: str) -> float:
@@ -335,14 +336,18 @@ class EventTrader:
                 return
         equity = br.cash() + sum(q * (self._price(t) or 0) for t, q in pos.items())
         want = equity * float(mc.get("position_pct", 0.2))
+        lot = lots_for(self.cfg, m)[e["ticker"]]
+
+        def units(money: float) -> float:
+            return math.floor(money / px * 1e4) / 1e4 if mc.get("fractional") else math.floor(money / px / lot) * lot
+        if units(want) <= 0:                                  # before any fund is sold (28 Dec: sold the fund for a share too dear to buy)
+            self._log_line(m, f"SKIP {e['ticker']}: {lot:g} at {px:,.2f} is too much for budget {want:,.0f}")
+            return
         if br.cash() * 0.98 < want:
             self.unpark(m, want / 0.98 - br.cash(), e["ticker"])
-        budget = min(br.cash() * 0.98, want)
-        qty = budget / px
-        lot = lots_for(self.cfg, m)[e["ticker"]]
-        qty = math.floor(qty * 1e4) / 1e4 if mc.get("fractional") else math.floor(qty / lot) * lot
+        qty = units(min(br.cash() * 0.98, want))
         if qty <= 0:
-            self._log_line(m, f"SKIP {e['ticker']}: price {px:,.2f} too high for budget {budget:,.0f}")
+            self._log_line(m, f"SKIP {e['ticker']}: not enough cash")
             return
         cid = f"EV-{m}-{date.today()}-{e['ticker']}-BUY"
         if self.store.order_exists(cid):
@@ -443,10 +448,21 @@ class EventTrader:
                     self.store.kv_set(f"losses:{m}:{t}", losses[-10:])
         self.store.kv_set(f"held:{m}", held)
 
+    def _close_price(self, t: str, day: date) -> float | None:
+        """The official closing price of that day; the last price seen only when it is not out yet."""
+        try:
+            df = self.prov.history([t], day - timedelta(days=10)).get(t)
+            if df is not None and len(df) and df.index[-1].date() == day and float(df["close"].iloc[-1]) > 0:
+                return float(df["close"].iloc[-1])
+        except Exception:
+            pass
+        return self._price(t)
+
     def mark(self, m: str) -> None:
         br = self.brokers[m]
         pos = br.positions()
-        prices = {t: (self._price(t) or 0) for t in pos}
+        today = self.markets[m].now().date()
+        prices = {t: (self._close_price(t, today) or 0) for t in pos}
         eq = br.cash() + sum(q * prices[t] for t, q in pos.items())
         prev = self.store.equity_curve(f"{m}_EV")
         self.store.record_equity(f"{m}_EV", eq, br.cash(), None, "paper")
@@ -583,7 +599,8 @@ class EventTrader:
             if self._session_open(m) and self._minutes_to_close(m) <= 20:
                 self.exits(m)
             now = mk.now()       # 20 minutes after the close, like the main bot: the final price comes late
-            late = (now.hour * 60 + now.minute) - (mk.close.hour * 60 + mk.close.minute) >= 20
+            end = mk.close_on(now.date())
+            late = (now.hour * 60 + now.minute) - (end.hour * 60 + end.minute) >= 20
             if (not self._session_open(m)) and mk.is_trading_day(now.date()) and late \
                     and self._kv(f"marked:{m}") != day:
                 self.mark(m)

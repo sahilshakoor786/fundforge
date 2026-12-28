@@ -73,9 +73,13 @@ def prices(tickers: list[str]) -> dict[str, pd.DataFrame]:
 def headline(name: str, m: str) -> str:
     from .events.live_news import google_headlines
     h = google_headlines({"x": name}, "US" if m == "US" else "NSE", hours=24 * 7, pause=0)
-    word = name.replace(",", " ").split()[0].lower()                     # Google also returns stories about other companies
-    good = [x["title"] for x in h if word in x["title"].lower() and not any(k in x["title"].lower() for k in ("stock price, news", "live chart", "prediction market"))]
-    return good[0][:140] if good else ""
+    return next((x["title"][:140] for x in h if fits(name, x["title"])), "")
+
+
+def fits(name: str, title: str) -> bool:
+    """Google also returns stories about other companies, and plain price pages."""
+    t = title.lower()
+    return name.replace(",", " ").split()[0].lower() in t and not any(k in t for k in ("stock price, news", "live chart", "prediction market"))
 
 
 def update(m: str, book: list[dict], names: dict[str, str], px: dict[str, pd.DataFrame], news=headline) -> list[dict]:
@@ -112,7 +116,7 @@ def render(book: list[dict], notes: list[str], now: datetime) -> str:
         for b in sorted((b for b in rows if b["day"] == last), key=lambda b: -b["value"])[:12]:
             L.append(f"  {b['name']} ({b['ticker']}): {r['cur']}{b['before']:,.2f} -> {r['cur']}{b['price']:,.2f}, {b['rise'] * 100:+.0f}% in 5 days, busiest day {b['busy']:.0f}x normal"
                      + (f", 3-month high {r['cur']}{b['top']:,.2f}" if b["top"] > 1.05 * b["price"] else ""))
-            if b["news"]:
+            if b["news"] and fits(b["name"], b["news"]):
                 L.append(f"     news: {b['news']}")
         old = [b for b in rows if b["day"] < last]
         if old:

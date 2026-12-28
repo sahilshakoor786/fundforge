@@ -290,7 +290,7 @@ def test_news_shock_rules(tmp_path, monkeypatch):
     monkeypatch.setattr(eng, "_prev_close", lambda m, t, today: prev.get(t))
     monkeypatch.setattr(eng.pipe.provider, "latest_prices", lambda ts: {t: 160.0 for t in ts})
     for mk in eng.markets.values():
-        mk.open, mk.close = dtime(0, 0), dtime(23, 59)
+        mk.open, mk.close = dtime(0, 0), dtime(23, 59); mk.calendar_code = None
         monkeypatch.setattr(mk, "is_trading_day", lambda d: True)
     assert eng.job_shock() == 1
     pos = b.positions()
@@ -344,7 +344,7 @@ def test_event_trader_records_news_and_trades_only_with_a_passed_model(tmp_path,
     monkeypatch.setattr(tr.prov, "history", lambda ts, start, end=None: {t: df for t in ts})
     monkeypatch.setattr(tr.prov, "latest_prices", lambda ts: {t: 100.0 for t in ts})
     for mk in tr.markets.values():
-        mk.open, mk.close = dtime(0, 0), dtime(23, 59)
+        mk.open, mk.close = dtime(0, 0), dtime(23, 59); mk.calendar_code = None
         monkeypatch.setattr(mk, "is_trading_day", lambda d: True)
     assert tr.fetch_new("NSE") == []                 # first run: existing headlines are old news
     heads[0] = dict(heads[0], url="u2")
@@ -1727,7 +1727,7 @@ def test_movers_lists_a_take_off_once_and_never_buys():
     def bars(c, v): return pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": v}, index=idx)
     px = {"XRX": bars(xc, xv), "QUIET": bars([10.0] * 40, [1e6] * 40), "THIN": bars(xc, [x / 1e4 for x in xv]), "LOWVOL": bars(xc, [5e7] * 40), "JSWX": bars(xc, xv)}
     book, names = [], {k: k for k in px}
-    assert [b["ticker"] for b in M.update("US", book, names, px, news=lambda n, m: "paper is back")] == ["XRX"]
+    assert [b["ticker"] for b in M.update("US", book, names, px, news=lambda n, m: "XRX: paper is back")] == ["XRX"]
     assert abs(book[0]["rise"] - (1.31 / .7199 - 1)) < 1e-9 and book[0]["busy"] > 8
     assert M.update("US", book, names, px, news=lambda n, m: "") == []                      # listed once, not every day
     later = {"XRX": pd.concat([px["XRX"], pd.DataFrame({"open": .9, "high": 1.0, "low": .8, "close": .9, "volume": 1e7}, index=[pd.Timestamp("2026-12-28")])])}
@@ -1739,3 +1739,30 @@ def test_movers_lists_a_take_off_once_and_never_buys():
     assert ".place(" not in src and "broker" not in src.lower()
     c = np.array(xc)[:, None] * np.ones((1, 2)); v = np.array(xv)[:, None] * np.array([[1, 1e-6]])
     assert [s for _, s in M.cases(c, c, v, .40, 5e6)] == [0]
+
+
+def test_half_days_close_early():
+    """US 24 Dec 2026 closed at 1 pm and Hong Kong 31 Dec closes at noon: nothing may be traded or left open after that."""
+    pytest.importorskip("exchange_calendars")
+    from datetime import date as D, time as T, timedelta
+    from fundforge import quick as Q
+    from fundforge.markets import Market
+    us = Market.from_config("US", dict(timezone="America/New_York", open="09:30", close="16:00", calendar="XNYS"))
+    hk = Market.from_config("HK", dict(timezone="Asia/Hong_Kong", open="09:30", close="16:00", calendar="XHKG"))
+    assert us.close_on(D(2026, 12, 24)) == T(13) and us.close_on(D(2026, 12, 28)) == T(16)
+    assert hk.close_on(D(2026, 12, 31)) == T(12) and hk.close_on(D(2026, 12, 29)) == T(16)
+    at = lambda h: us.local_dt(D(2026, 12, 24), T(h))
+    assert us.is_open(at(12)) and not us.is_open(at(14)) and us.last_completed_session(at(14)) == D(2026, 12, 24)
+    assert Q.close_today("US", D(2026, 12, 24)) == 780 and Q.close_today("US", D(2026, 12, 28)) == 960
+    assert Q.close_today("INDIA", D(2026, 12, 28)) == 915
+    d = D(2024, 1, 1)
+    while d < D(2027, 12, 1):                                                  # the plain rule agrees with the exchange calendar
+        if us.is_trading_day(d): assert Q.close_today("US", d) == us.close_on(d).hour * 60, d
+        d += timedelta(days=1)
+
+
+def test_news_pot_keeps_its_fund_when_the_share_is_too_dear(tmp_path):
+    """28 Dec 2026, Hong Kong: the fund was sold to pay for a share whose smallest block costs more than the pot may spend."""
+    src = open("fundforge/events/live.py").read()
+    b = src[src.index("    def buy(self"):src.index("    # ------------------------------------------------------------ idle money")]
+    assert b.index("units(want) <= 0") < b.index("self.unpark(")
