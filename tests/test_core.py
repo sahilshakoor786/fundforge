@@ -1766,3 +1766,19 @@ def test_news_pot_keeps_its_fund_when_the_share_is_too_dear(tmp_path):
     src = open("fundforge/events/live.py").read()
     b = src[src.index("    def buy(self"):src.index("    # ------------------------------------------------------------ idle money")]
     assert b.index("units(want) <= 0") < b.index("self.unpark(")
+
+
+def test_hong_kong_close_is_read_after_the_closing_auction(tmp_path):
+    """24 and 28 Dec 2026: read 20 minutes after the close, Hong Kong's prices were not final yet."""
+    import os
+    from datetime import datetime, timedelta
+    from fundforge.data import prices as pr
+    from fundforge.markets import Market
+    mk = lambda tz: Market.from_config("X", dict(timezone=tz)).final_after
+    assert mk("Asia/Hong_Kong") == 50 and mk("Asia/Kolkata") == 20 and mk("America/New_York") == 20
+    p = pr.YFinanceProvider(tmp_path)
+    for t, ok in (("0939.HK", False), ("AAA.NS", True)):
+        closed = pr.last_close_moment(t)
+        df = pd.DataFrame({k: 1.0 for k in pr.COLS}, index=[pd.Timestamp(closed.date())])
+        p._save(t, df); at = (closed + timedelta(minutes=20)).timestamp(); os.utime(p._cache_path(t), (at, at))
+        assert p._up_to_date(t, df, closed.date() + timedelta(days=5)) is ok, t

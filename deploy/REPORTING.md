@@ -196,3 +196,8 @@ Decision: real money stays with the fund plan; the quick traders stay on pretend
   back: HK$22 lost. Fixed: it checks the block price first.
 - News pot closing values now use the official closing price. Hong Kong on 24 Dec was 10,214.13, not 10,244.13 (corrected by the ledger check).
 - Do not push code while a market that holds quick positions is open unless needed: every push restarts the traders.
+
+## 29 Dec: Hong Kong closes were read too early
+- At 16:20 Hong Kong time the final (auction) prices are not in the free data yet: 24 Dec was HK$30 too high, 28 Dec HK$23 too low (right: 10,214.13
+  and 10,198.13). Now read 50 minutes after the close (about 14:20 India time), for the main bot and the news pot.
+- US quick pots sold the fund they had kept over the half day on 28 Dec at the open. The news pot skipped SMIC without selling its fund.

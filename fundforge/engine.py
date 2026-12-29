@@ -832,7 +832,7 @@ class Engine:
             today = local.date()
             if not mk.is_trading_day(today):
                 continue
-            close_plus = mk.local_dt(today, mk.close) + timedelta(minutes=20)
+            close_plus = mk.local_dt(today, mk.close) + timedelta(minutes=mk.final_after)
             waited = self.store.kv_get(f"daily_wait:{m}")
             soon = waited and (now_utc - datetime.fromisoformat(waited)).total_seconds() < 300
             if local >= close_plus and self.store.kv_get(f"last_daily:{m}") != today.isoformat() and not soon:

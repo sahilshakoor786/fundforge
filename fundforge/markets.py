@@ -61,6 +61,11 @@ class Market:
                 return True
         return True
 
+    @property
+    def final_after(self) -> int:
+        """Minutes after the close until the final price can be read. Hong Kong ends with an auction and its free prices come late."""
+        return 50 if str(self.tz) == "Asia/Hong_Kong" else 20
+
     def close_on(self, d: date) -> time:
         """Closing time on that day: earlier than usual on half days (US 24 Dec: 1 pm, Hong Kong 24 and 31 Dec: noon)."""
         cal = _exchange_calendar(self.calendar_code) if self.calendar_code else None

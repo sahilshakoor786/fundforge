@@ -98,6 +98,7 @@ _CLOSE = {".NS": ("Asia/Kolkata", dtime(15, 30)), ".BO": ("Asia/Kolkata", dtime(
           ".SZ": ("Asia/Shanghai", dtime(15, 0)), "^NSEI": ("Asia/Kolkata", dtime(15, 30)),
           "^BSESN": ("Asia/Kolkata", dtime(15, 30)), "^HSI": ("Asia/Hong_Kong", dtime(16, 0))}
 SETTLE = timedelta(minutes=15)          # free data is delayed: the final bar appears a little after the close
+SETTLE_HK = timedelta(minutes=45)       # Hong Kong sets its last price in an auction until about 16:10 (wrong on 24 and 28 Dec at 16:20)
 
 
 def last_close_moment(ticker: str, now: datetime | None = None) -> datetime:
@@ -164,7 +165,7 @@ class YFinanceProvider(PriceProvider):
             saved = datetime.fromtimestamp(self._cache_path(t).stat().st_mtime, timezone.utc)
         except OSError:
             return False
-        if last >= target and saved >= closed + SETTLE:
+        if last >= target and saved >= closed + (SETTLE_HK if t.endswith(".HK") or t == "^HSI" else SETTLE):
             return True
         return _time.time() - self._tried.get(t, 0) < 240    # tried a moment ago: don't hammer Yahoo
 
