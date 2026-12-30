@@ -1782,3 +1782,15 @@ def test_hong_kong_close_is_read_after_the_closing_auction(tmp_path):
         df = pd.DataFrame({k: 1.0 for k in pr.COLS}, index=[pd.Timestamp(closed.date())])
         p._save(t, df); at = (closed + timedelta(minutes=20)).timestamp(); os.utime(p._cache_path(t), (at, at))
         assert p._up_to_date(t, df, closed.date() + timedelta(days=5)) is ok, t
+
+
+def test_india_knows_its_2027_holidays():
+    """The calendar package ends for India on 31 Dec 2026: without the exchange's own list every weekday of 2027 looked open."""
+    from datetime import date
+    from fundforge.markets import NSE_CLOSED, Market
+    nse = Market.from_config("NSE", dict(timezone="Asia/Kolkata", open="09:15", close="15:30", calendar="XBOM"))
+    hk = Market.from_config("HK", dict(timezone="Asia/Hong_Kong", calendar="XHKG"))
+    assert len(NSE_CLOSED) == 10 and all(d.weekday() < 5 and not nse.is_trading_day(d) for d in NSE_CLOSED)
+    for d in (date(2026, 12, 31), date(2027, 1, 1), date(2027, 1, 6), date(2027, 1, 27)):
+        assert nse.is_trading_day(d) and str(nse.close_on(d)) == "15:30:00", d
+    assert not nse.is_trading_day(date(2026, 12, 25)) and hk.is_trading_day(date(2027, 1, 26))

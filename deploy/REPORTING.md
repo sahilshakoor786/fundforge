@@ -201,3 +201,9 @@ Decision: real money stays with the fund plan; the quick traders stay on pretend
 - At 16:20 Hong Kong time the final (auction) prices are not in the free data yet: 24 Dec was HK$30 too high, 28 Dec HK$23 too low (right: 10,214.13
   and 10,198.13). Now read 50 minutes after the close (about 14:20 India time), for the main bot and the news pot.
 - US quick pots sold the fund they had kept over the half day on 28 Dec at the open. The news pot skipped SMIC without selling its fund.
+
+## 30 Dec: India's holidays for 2027
+- The calendar package ends for India on 31 Dec 2026, so every weekday of 2027 looked like a trading day (first wrong one: 26 Jan). The 10 weekday
+  closures from NSE circular CMTR78111 are now in fundforge/markets.py (NSE_CLOSED). NSE is open on 1 Jan 2027; the US and Hong Kong are closed.
+- Hong Kong's close on 29 Dec (10,291.13) stayed the same the next day: the later reading time works.
+- Zerodha check: 3 of 3 clean days. The connection stays locked until Zerodha's written yes.

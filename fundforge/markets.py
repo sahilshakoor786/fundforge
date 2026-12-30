@@ -14,6 +14,11 @@ def _parse_hhmm(s: str) -> time:
     return time(int(h), int(m))
 
 
+# The calendar package knows India only until 31 Dec 2026. NSE circular CMTR78111 (22 Dec 2026): weekdays closed in 2027.
+NSE_CLOSED = {date.fromisoformat(f"2027-{d}") for d in (
+    "01-26", "03-10", "03-22", "03-26", "04-14", "04-15", "04-19", "05-17", "06-16", "10-29")}
+
+
 @lru_cache(maxsize=8)
 def _exchange_calendar(code: str):
     """Use the optional `exchange_calendars` package for holidays if installed."""
@@ -51,7 +56,7 @@ class Market:
         return datetime.now(self.tz)
 
     def is_trading_day(self, d: date) -> bool:
-        if d.weekday() >= 5:
+        if d.weekday() >= 5 or (self.calendar_code == "XBOM" and d in NSE_CLOSED):
             return False
         cal = _exchange_calendar(self.calendar_code) if self.calendar_code else None
         if cal is not None:
