@@ -841,7 +841,7 @@ def test_live_ai_picker_and_risk_controls(tmp_path):
     cfg.set("markets.NSE.strategy.risk_control", "vol")
     cfg.set("markets.NSE.strategy.weighting", "equal")
     t, table, _ = compute_targets(st, d, sc.rank(pct=True), set(), cfg, equity=1e7)
-    assert t and sum(t.values()) <= 0.95 + 1e-9
+    assert t and sum(t.values()) <= cfg.get("risk.max_gross_exposure") + 1e-9
 
 
 def test_bounce_side_test_buys_after_big_drop_and_sells_next_close(tmp_path):
@@ -1331,7 +1331,7 @@ def test_tomorrow_in_india_idle_cash_is_used_once_and_nothing_is_sold(tmp_path):
     done = e.job_sweep("NSE")
     after = b.positions()
     assert done and all(after[t] == q for t, q in before.items()) and set(after) - set(before) <= {"NIFTYBEES.NS", "JUNIORBEES.NS", "GOLDBEES.NS"}
-    assert 0.04 * 10000 < b.cash() < cash - 1200
+    assert (1 - cfg.get("risk.max_gross_exposure")) * 10000 - 1 < b.cash() < cash - 1200
     n = len(e.store.query_df("SELECT * FROM orders WHERE market='NSE' AND status='filled'"))
     e.job_sweep("NSE")                                                                            # again the same day: nothing new
     assert len(e.store.query_df("SELECT * FROM orders WHERE market='NSE' AND status='filled'")) == n

@@ -207,3 +207,9 @@ Decision: real money stays with the fund plan; the quick traders stay on pretend
   closures from NSE circular CMTR78111 are now in fundforge/markets.py (NSE_CLOSED). NSE is open on 1 Jan 2027; the US and Hong Kong are closed.
 - Hong Kong's close on 29 Dec (10,291.13) stayed the same the next day: the later reading time works.
 - Zerodha check: 3 of 3 clean days. The connection stays locked until Zerodha's written yes.
+
+## 3 Jan 2027: money caps lifted on the pretend-money bot (Sahil's request)
+- One share: up to 100% of a pot (was 15%; NSE 36%, US/HK 97%). Invested: up to 99% (1% left for fees; was 95%).
+- Daily pause after a 3% loss: off. Stop buying after a 15% fall: off. Orders a day: 1,000 (was 30). One order: up to 100% (was 20%).
+- Not changed: price and stale-data checks (they stop trades on broken prices), JSW exclusions, manipulation filter, no shorting
+  (no strategy bets on falls), real-money gates (Sahil switches real money on himself; Zerodha waits for their written yes).

@@ -43,7 +43,7 @@ markets:
     min_price: 50
     lot_size: 1
     top_k: 5
-    max_position_pct: 0.36
+    max_position_pct: 1.0      # 3 Jan 2027: Sahil asked to lift the caps (pretend money)
     min_position_value: 1500
     flat_fee_per_sell: 16
     fee_rules_from: '2026-12-23'  # from here: no flat fee when bought and sold on the same day
@@ -73,7 +73,7 @@ markets:
     lot_size: 1
     allow_fractional: true
     top_k: 6
-    max_position_pct: 0.97
+    max_position_pct: 1.0
     min_position_value: 25
     rebalance_every_days: 250
   HK:
@@ -106,7 +106,7 @@ markets:
     force_rebalance_from: '2027-01-07'
     until_then: momentum stocks
     top_k: 5
-    max_position_pct: 0.97
+    max_position_pct: 1.0
     min_position_value: 500
     rebalance_every_days: 250
 strategy:
@@ -142,13 +142,16 @@ strategy:
       bear_calm: 0.5
       bear_volatile: 0.25
 risk:
-  max_position_pct: 0.15
-  max_gross_exposure: 0.95
-  daily_loss_halt_pct: 0.03
-  max_drawdown_kill_pct: 0.15
+  # 3 Jan 2027: Sahil asked to lift the money caps on the pretend-money bot. Was: 15% in one share, 95% invested,
+  # pause after a 3% day, stop buying after a 15% fall, 30 orders a day, 20% per order.
+  # Kept: price and stale-data checks (bug guards), JSW exclusions, manipulation filter, no real money.
+  max_position_pct: 1.0
+  max_gross_exposure: 0.99        # 1% left for fees
+  daily_loss_halt_pct: 1.0        # off
+  max_drawdown_kill_pct: 1.0      # off
   kill_action: stop_buying
-  max_orders_per_day: 30
-  max_order_value_pct: 0.2
+  max_orders_per_day: 1000
+  max_order_value_pct: 1.0
   price_sanity_pct: 0.06
   max_orders_per_second: 8
   stale_data_days: 4
